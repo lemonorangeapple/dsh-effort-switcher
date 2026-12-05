@@ -182,13 +182,6 @@ window.__ModuleLoader__.load({
 .dsh-es-menuItemActive {
     color: var(--dsw-alias-state-info-primary);
 }
-.dsh-es-menuItemBlocked {
-    color: var(--dsw-alias-label-tertiary);
-    cursor: not-allowed;
-}
-.dsh-es-menuItemBlocked:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-}
 .dsh-es-menuItemNotice {
     position: relative;
     flex: none;
@@ -468,7 +461,9 @@ window.__ModuleLoader__.load({
         // The provider-default level carries no effort id: choosing it submits the
         // selection without reasoningEffort, as the host's own seat does.
         const DEFAULT_LEVEL_NAME = "默认";
-        const IMAGE_BLOCK_REASON = "当前草稿包含图片，此模型不支持图片输入";
+        // DSH does not describe images for a text-only model: history images reach it
+        // as an "[image omitted …]" line, and a prompt carrying images is refused.
+        const TEXT_ONLY_DRAFT_REASON = "此模型不支持图片输入：草稿中的图片无法随消息发送，会话里已有的图片也不会传给它";
         const SESSION_IN_USE_REASON = "当前会话已被占用，可能是其他正在运行的 DSH 导致的（如其他 dsh web、桌面端），请退出其他正在运行的 DSH 后重试。";
         // A write the host accepted shows up once the session's projection frame
         // lands. If the effort never changes (the host kept or normalised it),
@@ -497,22 +492,21 @@ window.__ModuleLoader__.load({
             return `${provider}/${model}`;
         }
 
+        // Every DSH from 0.1.0 to 0.2.3 lets a session switch to a text-only model
+        // whatever its history holds, so no refusal is final: a refused model keeps
+        // its notice and stays clickable for another try. The image wordings are
+        // DSH's prompt refusal ("does not support image input") and older ones.
         function isImageRefusal(message) {
             return typeof message === "string"
-                && (message.includes("does not accept image input") || message.includes("already contains images"));
-        }
-
-        // Only a session that already holds images rules a text-only model out for
-        // good. Any other refusal (busy session, draft images, network) may pass
-        // on a later attempt, so that model keeps its notice but stays clickable.
-        function isPermanentRefusal(message) {
-            return typeof message === "string" && message.includes("already contains images");
+                && (message.includes("does not support image input")
+                    || message.includes("does not accept image input")
+                    || message.includes("already contains images"));
         }
 
         function explainSelectionError(message) {
             if (typeof message !== "string" || message.length === 0) return "无法切换模型";
             if (message.includes("session/writer-held")) return SESSION_IN_USE_REASON;
-            if (isImageRefusal(message)) return IMAGE_BLOCK_REASON;
+            if (isImageRefusal(message)) return TEXT_ONLY_DRAFT_REASON;
             if (message.includes("does not support reasoning effort")) {
                 return "此模型不支持当前推理强度";
             }
@@ -551,11 +545,17 @@ window.__ModuleLoader__.load({
             react.createElement("path", { d: ICON_WARNING_RING, fill: "currentColor" })
         );
 
-        // The host catalog carries no input modalities, so text-only models are
-        // recognised by name (DeepSeek's vision models say so in their id) and by
-        // what the host has refused in this seat before.
+        // The seat's catalog carries no input modalities, so text-only models are
+        // recognised from DSH's built-in official catalog and from what the host
+        // has refused in this seat. Official models over the releases:
+        //   0.1.0  deepseek-v4-flash, deepseek-v4-pro                      text only
+        //   0.1.2  + deepseek-v4-flash-vision-exp                          text + image
+        //   0.2.0+ deepseek-flash (V4.1-Flash) text + image; deepseek-v4-pro text only
+        // An id outside this list is unknown and gets no warning.
+        const OFFICIAL_TEXT_ONLY_MODELS = new Set(["deepseek-v4-flash", "deepseek-v4-pro"]);
+
         function knownTextOnlyModel(provider, model) {
-            return provider === "deepseek-official" && !/vision/i.test(model.id);
+            return provider === "deepseek-official" && OFFICIAL_TEXT_ONLY_MODELS.has(String(model.id).toLowerCase());
         }
 
         function defaultUseInput(select) {
@@ -573,7 +573,7 @@ window.__ModuleLoader__.load({
 
             const [open, setOpen] = react.useState(false);
             const [modelsOpen, setModelsOpen] = react.useState(false);
-            // modelKey -> { reason, permanent }
+            // modelKey -> reason the host gave when it refused that model.
             const [blockedModels, setBlockedModels] = react.useState({});
             // modelKey -> true for models the host refused because of images.
             const [textOnlyModels, setTextOnlyModels] = react.useState({});
@@ -626,12 +626,9 @@ window.__ModuleLoader__.load({
             }, [open]);
 
             // Adding or removing draft images changes what the host accepts; drop
-            // refusals that were not permanent so their notices do not go stale.
+            // earlier refusals so their notices do not go stale.
             react.useEffect(() => {
-                setBlockedModels((current) => {
-                    const kept = Object.fromEntries(Object.entries(current).filter(([, entry]) => entry.permanent));
-                    return Object.keys(kept).length === Object.keys(current).length ? current : kept;
-                });
+                setBlockedModels((current) => Object.keys(current).length === 0 ? current : {});
             }, [draftHasImages]);
 
             react.useEffect(() => {
@@ -788,7 +785,6 @@ window.__ModuleLoader__.load({
 
             const chooseModel = (group, model) => {
                 const key = modelKey(group.id, model.id);
-                if (blockedModels[key]?.permanent) return;
                 if (state.current?.provider === group.id && state.current.model === model.id) {
                     setModelsOpen(false);
                     modelRowRef.current?.focus?.();
@@ -804,7 +800,7 @@ window.__ModuleLoader__.load({
                         const error = directory.getSnapshot().error;
                         setBlockedModels((current) => ({
                             ...current,
-                            [key]: { reason: explainSelectionError(error), permanent: isPermanentRefusal(error) }
+                            [key]: explainSelectionError(error)
                         }));
                         if (isImageRefusal(error)) {
                             setTextOnlyModels((current) => current[key] ? current : { ...current, [key]: true });
@@ -903,12 +899,10 @@ window.__ModuleLoader__.load({
                         group.models.map((model) => {
                             const key = modelKey(group.id, model.id);
                             const active = state.current?.provider === group.id && state.current.model === model.id;
-                            const refusal = blockedModels[key];
-                            const failedReason = refusal?.reason;
-                            const imageBlocked = draftHasImages
+                            const failedReason = blockedModels[key];
+                            const textOnlyWithDraftImages = draftHasImages
                                 && (knownTextOnlyModel(group.id, model) || textOnlyModels[key] === true);
-                            const blocked = refusal?.permanent === true;
-                            const noticeReason = failedReason ?? (imageBlocked ? IMAGE_BLOCK_REASON : undefined);
+                            const noticeReason = failedReason ?? (textOnlyWithDraftImages ? TEXT_ONLY_DRAFT_REASON : undefined);
                             const warned = noticeReason !== undefined;
                             const reasonId = `${id}-reason-${key}`;
                             return react.createElement(
@@ -918,12 +912,7 @@ window.__ModuleLoader__.load({
                                     type: "button",
                                     role: "menuitemradio",
                                     "aria-checked": active,
-                                    className: [
-                                        "dsh-es-menuItem",
-                                        active ? "dsh-es-menuItemActive" : "",
-                                        blocked ? "dsh-es-menuItemBlocked" : ""
-                                    ].filter(Boolean).join(" "),
-                                    "aria-disabled": blocked,
+                                    className: active ? "dsh-es-menuItem dsh-es-menuItemActive" : "dsh-es-menuItem",
                                     "aria-describedby": warned ? reasonId : undefined,
                                     onClick: () => chooseModel(group, model),
                                     onFocus: warned

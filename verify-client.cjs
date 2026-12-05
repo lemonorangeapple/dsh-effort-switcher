@@ -122,18 +122,24 @@ const snapshot = {
     }, {
         id: "deepseek-official",
         name: "DeepSeek",
+        // Official ids over the releases: 0.1.x text-only v4-flash and v4-pro,
+        // 0.1.2's vision-exp, and 0.2.x's image-capable deepseek-flash.
         models: [{
-            id: "DeepSeek-V4-Flash",
+            id: "deepseek-v4-flash",
             name: "DeepSeek-V4-Flash",
             description: "官方 DeepSeek 路由"
         }, {
-            id: "DeepSeek-V4-Pro",
+            id: "deepseek-v4-pro",
             name: "DeepSeek-V4-Pro",
             description: "官方 DeepSeek 路由"
         }, {
             id: "deepseek-v4-flash-vision-exp",
             name: "DeepSeek-V4-Flash-Vision-Exp",
             description: "官方 DeepSeek 视觉路由"
+        }, {
+            id: "deepseek-flash",
+            name: "DeepSeek-V4.1-Flash",
+            description: "官方 DeepSeek 路由"
         }]
     }, {
         id: "xiaomi",
@@ -566,6 +572,16 @@ if (!imagedVision) throw new Error("DeepSeek Flash Vision Exp model missing afte
 if (find(imagedVision, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
     throw new Error("DeepSeek Flash Vision Exp must not show an image incompatibility notice");
 }
+// DSH 0.2's V4.1-Flash takes images; flagging it would be wrong.
+const imagedFlash41 = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4.1-Flash"));
+if (!imagedFlash41) throw new Error("DeepSeek-V4.1-Flash missing after draft image render");
+if (find(imagedFlash41, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
+    throw new Error("DeepSeek-V4.1-Flash (deepseek-flash) accepts images and must not be flagged");
+}
+const imagedPro = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4-Pro"));
+if (!imagedPro || !find(imagedPro, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
+    throw new Error("DeepSeek-V4-Pro is text only and must be flagged when the draft has images");
+}
 const imagedDeepseek = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4-Flash"));
 if (!imagedDeepseek) throw new Error("DeepSeek official model missing after draft image render");
 const deepseekNotice = find(imagedDeepseek, (n) => n.props?.className === "dsh-es-menuItemNotice");
@@ -577,8 +593,8 @@ deepseekNotice.props.onMouseEnter({
 });
 tree = renderWithDraftImages();
 const hoverTip = find(tree, (n) => n.props?.className === "dsh-es-menuItemTip");
-if (!hoverTip || !text(hoverTip).includes("当前草稿包含图片")) {
-    throw new Error("hover tip must explain the image incompatibility only when draft has images");
+if (!hoverTip || !text(hoverTip).startsWith("此模型不支持图片输入") || !text(hoverTip).includes("会话里已有的图片也不会传给它")) {
+    throw new Error(`hover tip must explain what a text-only model does with images, got ${hoverTip && text(hoverTip)}`);
 }
 
 // 10. Slider: the native input sits above the reference-style rail, fill,
@@ -735,12 +751,15 @@ const secondaryStillOpen = find(tree, (n) => n.props?.className === "dsh-es-mode
 if (!menuStillOpen || !secondaryStillOpen) {
     throw new Error("failed model switch must keep the picker menus open");
 }
+// No refusal is final: DSH lets a session switch to a text-only model whatever
+// its history holds, so the refused model keeps a notice but stays clickable.
 const blockedItem = find(secondaryStillOpen, (n) => n.props?.type === "button" && text(n).includes("MiMo-V2.5-Pro"));
-if (!blockedItem || blockedItem.props["aria-disabled"] !== true) {
-    throw new Error("image-incompatible model must be marked unavailable after the host rejects it");
+if (!blockedItem || blockedItem.props["aria-disabled"] !== undefined) {
+    throw new Error("a refused model must stay clickable");
 }
 const blockedNotice = find(blockedItem, (n) => n.props?.className === "dsh-es-menuItemNotice");
-if (!blockedNotice) throw new Error("blocked model must keep the notice icon");
+if (!blockedNotice) throw new Error("refused model must keep the notice icon");
+if (!text(blockedItem).includes("此模型不支持图片输入")) throw new Error("an image refusal must be explained as a text-only model");
 const mimoSelection = directoryCalls.select[directoryCalls.select.length - 1];
 if (mimoSelection.provider !== failingSelection.provider || mimoSelection.model !== failingSelection.model || mimoSelection.reasoningEffort !== void 0) {
     throw new Error(`MiMo selection must omit reasoningEffort, got ${JSON.stringify(mimoSelection)}`);
@@ -1097,7 +1116,7 @@ async function main() {
         tree = settle();
         let item = otherItem(tree);
         assert(item, "other model must stay listed after a refusal");
-        assert(item.props["aria-disabled"] === false, "a transient refusal must not disable the model");
+        assert(item.props["aria-disabled"] === undefined, "a transient refusal must not disable the model");
         assert(find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"), "a transient refusal must show the notice");
         directory.select = realSelect;
         snapshot.error = null;
@@ -1112,6 +1131,7 @@ async function main() {
         assert(item && !find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"),
             "a successful retry must clear the notice");
 
+        // An image refusal is not final either: the model stays clickable.
         snapshot.error = `Model "other-model" does not accept image input, but this session already contains images; select an image-capable model.`;
         directory.select = (selection) => {
             directoryCalls.select.push(selection);
@@ -1121,10 +1141,12 @@ async function main() {
         await tick();
         tree = settle();
         item = otherItem(tree);
-        assert(item.props["aria-disabled"] === true, "a session holding images must block a text-only model");
+        assert(item.props["aria-disabled"] === undefined, "an image refusal must not disable the model");
+        assert(find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"), "an image refusal must show the notice");
         const calls = directoryCalls.select.length;
         item.props.onClick();
-        assert(directoryCalls.select.length === calls, "a permanently refused model must not be retried");
+        assert(directoryCalls.select.length === calls + 1, "an image-refused model must accept another attempt");
+        await tick();
         directory.select = realSelect;
         snapshot.error = null;
     }
@@ -1283,7 +1305,7 @@ async function main() {
         const notice = find(flash, (n) => n.props?.className === "dsh-es-menuItemNotice");
         assert(notice && notice.props.tabIndex === undefined, "the notice must not be a focus stop inside the button");
         const reason = find(flash, (n) => n.props?.id === flash.props["aria-describedby"]);
-        assert(reason && text(reason) === "当前草稿包含图片，此模型不支持图片输入", "the button must be described by the notice text");
+        assert(reason && text(reason).startsWith("此模型不支持图片输入"), "the button must be described by the notice text");
         assert(typeof flash.props.onFocus === "function", "keyboard focus must be able to show the notice");
     }
 
@@ -1309,7 +1331,8 @@ async function main() {
         let tree = mountOpenSeat();
         find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
         tree = settle();
-        snapshot.error = `Model "other-model" does not accept image input.`;
+        // DSH 0.2's prompt-refusal wording.
+        snapshot.error = `session/attachment-invalid: Model "other-model" does not support image input.`;
         directory.select = (selection) => {
             directoryCalls.select.push(selection);
             return Promise.resolve({ ok: false });
@@ -1326,7 +1349,7 @@ async function main() {
         tree = renderSeat(withImages);
         const other = find(tree, (n) => n.props?.role === "menuitemradio" && text(n).startsWith("Other Model"));
         assert(find(other, (n) => n.props?.className === "dsh-es-menuItemNotice"), "a learned text-only model must be flagged when the draft has images");
-        assert(other.props["aria-disabled"] === false, "a learned text-only model stays clickable");
+        assert(other.props["aria-disabled"] === undefined, "a learned text-only model stays clickable");
     }
 
     // S. host.js and the client keep one config contract.
