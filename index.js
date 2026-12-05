@@ -17,8 +17,6 @@ window.__ModuleLoader__.load({
 .dsh-es-root {
     --dsh-es-panel-bg: linear-gradient(var(--dsw-specific-menu), var(--dsw-specific-menu)), var(--dsw-alias-bg-base, #fff);
     min-width: 0;
-    position: relative;
-    display: inline-flex;
 }
 .dsh-es-trigger {
     min-width: 0;
@@ -78,15 +76,10 @@ window.__ModuleLoader__.load({
     max-height: min(380px, calc(100vh - 96px));
     box-shadow: var(--dsw-shadow-lv3);
     color: var(--dsw-alias-label-primary);
-    --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-    --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
     border-radius: var(--dsw-radius-lg, 10px);
     flex-direction: column;
     padding: 3px;
     display: flex;
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: 0;
     overflow: hidden;
     animation: dsh-es-pop .12s ease-out;
 }
@@ -146,8 +139,6 @@ window.__ModuleLoader__.load({
     max-height: min(240px, calc(100vh - 96px));
     box-shadow: var(--dsw-shadow-lv3);
     color: var(--dsw-alias-label-primary);
-    --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-    --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
     border-radius: var(--dsw-radius-lg, 10px);
     flex-direction: column;
     padding: 3px;
@@ -223,6 +214,21 @@ window.__ModuleLoader__.load({
     line-height: 15px;
     white-space: normal;
     pointer-events: none;
+}
+.dsh-es-menuItem:focus-visible, .dsh-es-modelRow:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--dsw-alias-border-l3);
+    outline: none;
+}
+.dsh-es-srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
 }
 .dsh-es-menuItemDesc {
     color: var(--dsw-alias-label-caption);
@@ -356,9 +362,6 @@ window.__ModuleLoader__.load({
     border-radius: 50%;
     background: rgb(255 255 255 / 38%);
 }
-.dsh-es-sliderTickActive {
-    background: rgb(255 255 255 / 38%);
-}
 .dsh-es-slider {
     -webkit-appearance: none;
     appearance: none;
@@ -461,24 +464,42 @@ window.__ModuleLoader__.load({
             }
         }
 
+
+        // The provider-default level carries no effort id: choosing it submits the
+        // selection without reasoningEffort, as the host's own seat does.
+        const DEFAULT_LEVEL_NAME = "默认";
+        const IMAGE_BLOCK_REASON = "当前草稿包含图片，此模型不支持图片输入";
+        const SESSION_IN_USE_REASON = "当前会话已被占用，可能是其他正在运行的 DSH 导致的（如其他 dsh web、桌面端），请退出其他正在运行的 DSH 后重试。";
+        // A write the host accepted shows up once the session's projection frame
+        // lands. If the effort never changes (the host kept or normalised it),
+        // the pinned thumb lets go after this long.
+        const SETTLE_TIMEOUT_MS = 4000;
+
+        /**
+         * Selectable levels of a model. A model without a default effort also
+         * offers the provider default first, the way the host's seat lists it.
+         */
+        function levelsOf(model) {
+            const reasoning = model?.reasoning;
+            if (reasoning === undefined || reasoning === null) return [];
+            const efforts = reasoning.efforts ?? [];
+            return reasoning.defaultEffort === undefined
+                ? [{ id: undefined, name: DEFAULT_LEVEL_NAME }, ...efforts]
+                : efforts;
+        }
+
+        /** Index of the current effort among the levels, or -1 when it is not one of them. */
         function effortIndex(levels, current) {
-            const index = levels.findIndex((level) => level.id === current);
-            return index >= 0 ? index : Math.floor((levels.length - 1) / 2);
+            return levels.findIndex((level) => level.id === current);
         }
 
         function modelKey(provider, model) {
             return `${provider}/${model}`;
         }
 
-        function explainSelectionError(message) {
-            if (typeof message !== "string" || message.length === 0) return "无法切换模型";
-            if (message.includes("does not accept image input") || message.includes("already contains images")) {
-                return IMAGE_BLOCK_REASON;
-            }
-            if (message.includes("does not support reasoning effort")) {
-                return "此模型不支持当前推理强度";
-            }
-            return message;
+        function isImageRefusal(message) {
+            return typeof message === "string"
+                && (message.includes("does not accept image input") || message.includes("already contains images"));
         }
 
         // Only a session that already holds images rules a text-only model out for
@@ -486,6 +507,16 @@ window.__ModuleLoader__.load({
         // on a later attempt, so that model keeps its notice but stays clickable.
         function isPermanentRefusal(message) {
             return typeof message === "string" && message.includes("already contains images");
+        }
+
+        function explainSelectionError(message) {
+            if (typeof message !== "string" || message.length === 0) return "无法切换模型";
+            if (message.includes("session/writer-held")) return SESSION_IN_USE_REASON;
+            if (isImageRefusal(message)) return IMAGE_BLOCK_REASON;
+            if (message.includes("does not support reasoning effort")) {
+                return "此模型不支持当前推理强度";
+            }
+            return message;
         }
 
         function explainEffortError(message) {
@@ -505,32 +536,37 @@ window.__ModuleLoader__.load({
         const ICON_WARNING_BAR = "M6.3002 3.32843L7.69986 3.32843L7.69986 7.79657H6.3002L6.3002 3.32843Z";
         const ICON_WARNING_DOT = "M6.3002 9.01935H7.69986V10.6711H6.3002V9.01935Z";
         const ICON_WARNING_RING = "M12.6328 6.99976C12.6328 3.88874 10.111 1.36694 7 1.36694C3.88899 1.36695 1.3672 3.88875 1.36719 6.99976C1.36719 10.1108 3.88899 12.6326 7 12.6326C10.111 12.6326 12.6328 10.1108 12.6328 6.99976ZM13.8582 6.99976C13.8582 10.7873 10.7876 13.8579 7 13.8579C3.21244 13.8579 0.141846 10.7873 0.141846 6.99976C0.141857 3.2122 3.21245 0.141612 7 0.141602C10.7876 0.141602 13.8581 3.21219 13.8582 6.99976Z";
-        const IMAGE_BLOCK_REASON = "当前草稿包含图片，此模型不支持图片输入";
-        const DEEPSEEK_FLASH_VISION_EXP_MODEL = "deepseek-v4-flash-vision-exp";
 
         const chevronIcon = (path, className) => react.createElement(
             "svg",
-            { className, width: 14, height: 14, viewBox: "0 0 14 14", fill: "none", xmlns: "http://www.w3.org/2000/svg" },
+            { className, width: 14, height: 14, viewBox: "0 0 14 14", fill: "none", xmlns: "http://www.w3.org/2000/svg", "aria-hidden": true },
             react.createElement("path", { d: path, fill: "currentColor" })
         );
 
         const warningIcon = (className) => react.createElement(
             "svg",
-            { className, width: 14, height: 14, viewBox: "0 0 14 14", fill: "none", xmlns: "http://www.w3.org/2000/svg" },
+            { className, width: 14, height: 14, viewBox: "0 0 14 14", fill: "none", xmlns: "http://www.w3.org/2000/svg", "aria-hidden": true },
             react.createElement("path", { d: ICON_WARNING_BAR, fill: "currentColor" }),
             react.createElement("path", { d: ICON_WARNING_DOT, fill: "currentColor" }),
             react.createElement("path", { d: ICON_WARNING_RING, fill: "currentColor" })
         );
 
+        // The host catalog carries no input modalities, so text-only models are
+        // recognised by name (DeepSeek's vision models say so in their id) and by
+        // what the host has refused in this seat before.
         function knownTextOnlyModel(provider, model) {
-            return provider === "deepseek-official" && model.id !== DEEPSEEK_FLASH_VISION_EXP_MODEL;
+            return provider === "deepseek-official" && !/vision/i.test(model.id);
         }
 
         function defaultUseInput(select) {
             return select({ draft: "", imageIds: [], draftRev: 0, phase: "plain", occurrences: [], queue: [] });
         }
 
-        function EffortSliderSeat({ locked, available, directory, load, select, useSession, useInput }) {
+        const hasDraftImages = (input) => (input?.imageIds?.length ?? 0) > 0;
+
+        let seatSeq = 0;
+
+        function EffortSliderSeat({ locked, available, directory, load, select, useInput }) {
             const subscribe = react.useCallback((listener) => directory.subscribe(listener), [directory]);
             const getSnapshot = react.useCallback(() => directory.getSnapshot(), [directory]);
             const state = react.useSyncExternalStore(subscribe, getSnapshot);
@@ -539,32 +575,54 @@ window.__ModuleLoader__.load({
             const [modelsOpen, setModelsOpen] = react.useState(false);
             // modelKey -> { reason, permanent }
             const [blockedModels, setBlockedModels] = react.useState({});
+            // modelKey -> true for models the host refused because of images.
+            const [textOnlyModels, setTextOnlyModels] = react.useState({});
             const [hoveredNotice, setHoveredNotice] = react.useState(null);
             const [initialLoading, setInitialLoading] = react.useState(true);
             const [draft, setDraft] = react.useState(-1);
             const [pendingIndex, setPendingIndex] = react.useState(-1);
             // A thumb release that arrived while the store was busy; sent once it settles.
             const [queued, setQueued] = react.useState(null);
+            // An accepted write waiting for the store to reflect it: { index, from }.
+            const [settled, setSettled] = react.useState(null);
             const [sliderError, setSliderError] = react.useState(null);
             const [panelHeight, setPanelHeight] = react.useState(0);
             const rootRef = react.useRef(null);
+            const triggerRef = react.useRef(null);
             const panelRef = react.useRef(null);
+            const modelRowRef = react.useRef(null);
+            const modelMenuRef = react.useRef(null);
+            const idRef = react.useRef(null);
+            if (idRef.current === null) idRef.current = `dsh-es-${++seatSeq}`;
+            const id = idRef.current;
             // Notch of the write in flight, so a duplicate release event (touchend
             // followed by the emulated mouseup) does not send it a second time.
             const inflightRef = react.useRef(-1);
             // Model the store currently reports, readable from async callbacks.
             const liveModelRef = react.useRef(null);
+            // The host hands a fresh load() on every render; load once per directory.
+            const loadRef = react.useRef(load);
+            loadRef.current = load;
             // Select only the flag, so typing in the composer does not re-render the seat.
-            const draftHasImages = (useInput ?? defaultUseInput)((s) => (s?.imageIds?.length ?? 0) > 0);
+            const draftHasImages = (useInput ?? defaultUseInput)(hasDraftImages);
 
             react.useEffect(() => {
-                if (available) {
-                    load().then(() => setInitialLoading(false), () => setInitialLoading(false));
+                if (!available) return;
+                let live = true;
+                const done = () => {
+                    if (live) setInitialLoading(false);
+                };
+                Promise.resolve(loadRef.current()).then(done, done);
+                return () => {
+                    live = false;
+                };
+            }, [available, directory]);
+
+            react.useEffect(() => {
+                if (!open) {
+                    setHoveredNotice(null);
+                    setModelsOpen(false);
                 }
-            }, [available, load]);
-
-            react.useEffect(() => {
-                if (!open) setHoveredNotice(null);
             }, [open]);
 
             // Adding or removing draft images changes what the host accepts; drop
@@ -593,6 +651,17 @@ window.__ModuleLoader__.load({
                 }
             });
 
+            // Opening the model list moves focus to the model in use, so the
+            // arrow keys and Escape work from there.
+            react.useEffect(() => {
+                if (!modelsOpen) return;
+                const menu = modelMenuRef.current;
+                if (!menu || typeof menu.querySelector !== "function") return;
+                const target = menu.querySelector('[role="menuitemradio"][aria-checked="true"]')
+                    ?? menu.querySelector('[role="menuitemradio"]');
+                target?.focus?.();
+            }, [modelsOpen]);
+
             const currentChoice = react.useMemo(() => {
                 if (state.current === null) return undefined;
                 for (const group of state.groups) {
@@ -604,16 +673,18 @@ window.__ModuleLoader__.load({
                 return undefined;
             }, [state.current?.provider, state.current?.model, state.groups]);
 
-            const busy = state.status === "selecting" || state.status === "loading";
+            const busy = state.status === "selecting" || state.status === "loading" || (state.pending ?? null) !== null;
             const currentEffort = state.current?.reasoningEffort
                 ?? currentChoice?.model.reasoning?.defaultEffort
                 ?? undefined;
-            const levels = currentChoice?.model.reasoning?.efforts ?? [];
-            const currentIndex = currentChoice === undefined ? -1 : effortIndex(levels, currentEffort);
-            const currentLevel = currentChoice === undefined ? undefined : levels[currentIndex];
-            const effortLabel = currentLevel === undefined
+            const levels = currentChoice === undefined ? [] : levelsOf(currentChoice.model);
+            // -1 when the store reports an effort that is not one of the levels.
+            const currentIndex = effortIndex(levels, currentEffort);
+            const effortLabel = currentChoice === undefined || levels.length === 0
                 ? undefined
-                : currentLevel.name ?? currentEffort;
+                : currentIndex >= 0
+                    ? levels[currentIndex].name
+                    : currentEffort;
             const modelLabel = currentChoice === undefined
                 ? "选择模型"
                 : currentChoice.model.name;
@@ -628,25 +699,30 @@ window.__ModuleLoader__.load({
                 setDraft(-1);
                 setPendingIndex(-1);
                 setQueued(null);
+                setSettled(null);
                 setSliderError(null);
             }, [state.current?.provider, state.current?.model]);
 
-            // Submit a slider position as the current model's reasoning effort. If the
-            // host refuses the write, drop the pinned thumb so it shows the real
-            // effort again instead of a value that never took effect.
-            // Once the write settles the thumb follows the store again, even when the
-            // host accepted the write but kept or normalised the effort; otherwise the
-            // pin would hold a value that never took effect. A thumb the user has
-            // already moved elsewhere is left alone.
+            const unpin = (index) => {
+                setDraft((value) => value === index ? -1 : value);
+                setPendingIndex((value) => value === index ? -1 : value);
+            };
+
+            // Submit a slider position as the current model's reasoning effort.
+            // A refused write unpins the thumb at once. An accepted one keeps the
+            // pin until the store reports a new effort (see the settle effect), so
+            // the knob does not snap back while the session's projection catches
+            // up. A thumb the user has already moved elsewhere is left alone.
             const submitEffort = (nextIndex) => {
                 if (inflightRef.current === nextIndex) return;
-                const nextEffort = levels[nextIndex]?.id;
-                if (nextEffort === undefined || state.current === null || nextEffort === currentEffort) {
+                const level = levels[nextIndex];
+                if (level === undefined || state.current === null || level.id === currentEffort) {
                     setDraft(-1);
                     setPendingIndex(-1);
                     return;
                 }
                 const submittedKey = currentModelKey;
+                const from = currentEffort;
                 inflightRef.current = nextIndex;
                 setSliderError(null);
                 setDraft(nextIndex);
@@ -654,13 +730,16 @@ window.__ModuleLoader__.load({
                 select({
                     provider: state.current.provider,
                     model: state.current.model,
-                    reasoningEffort: nextEffort
+                    ...level.id === undefined ? {} : { reasoningEffort: level.id }
                 }).then((accepted) => {
                     if (liveModelRef.current !== submittedKey) return;
                     if (inflightRef.current === nextIndex) inflightRef.current = -1;
-                    setDraft((value) => value === nextIndex ? -1 : value);
-                    setPendingIndex((value) => value === nextIndex ? -1 : value);
-                    if (!accepted) setSliderError(explainEffortError(directory.getSnapshot().error));
+                    if (accepted) {
+                        setSettled({ index: nextIndex, from });
+                        return;
+                    }
+                    unpin(nextIndex);
+                    setSliderError(explainEffortError(directory.getSnapshot().error));
                 });
             };
 
@@ -671,6 +750,23 @@ window.__ModuleLoader__.load({
                     setPendingIndex(-1);
                 }
             }, [currentIndex, pendingIndex]);
+
+            // After an accepted write: let go as soon as the store reports any new
+            // effort (the requested one, or one the host normalised it to), or
+            // after SETTLE_TIMEOUT_MS if it never changes.
+            react.useEffect(() => {
+                if (settled === null) return;
+                const release = () => {
+                    unpin(settled.index);
+                    setSettled(null);
+                };
+                if (currentEffort !== settled.from) {
+                    release();
+                    return;
+                }
+                const timer = setTimeout(release, SETTLE_TIMEOUT_MS);
+                return () => clearTimeout(timer);
+            }, [settled, currentEffort]);
 
             // Send the release that was held back while the store was busy.
             react.useEffect(() => {
@@ -684,11 +780,18 @@ window.__ModuleLoader__.load({
             // count between renders.
             if (!available) return null;
 
+            const closePanel = (focusTrigger) => {
+                setOpen(false);
+                setModelsOpen(false);
+                if (focusTrigger) triggerRef.current?.focus?.();
+            };
+
             const chooseModel = (group, model) => {
                 const key = modelKey(group.id, model.id);
                 if (blockedModels[key]?.permanent) return;
                 if (state.current?.provider === group.id && state.current.model === model.id) {
                     setModelsOpen(false);
+                    modelRowRef.current?.focus?.();
                     return;
                 }
                 const selection = {
@@ -703,6 +806,9 @@ window.__ModuleLoader__.load({
                             ...current,
                             [key]: { reason: explainSelectionError(error), permanent: isPermanentRefusal(error) }
                         }));
+                        if (isImageRefusal(error)) {
+                            setTextOnlyModels((current) => current[key] ? current : { ...current, [key]: true });
+                        }
                         return;
                     }
                     setBlockedModels((current) => {
@@ -713,6 +819,7 @@ window.__ModuleLoader__.load({
                     setDraft(-1);
                     setPendingIndex(-1);
                     setModelsOpen(false);
+                    modelRowRef.current?.focus?.();
                 });
             };
 
@@ -737,37 +844,92 @@ window.__ModuleLoader__.load({
                 if (COMMIT_KEYS.has(event.key)) commitEffort(event);
             };
 
+            // Escape closes the model list first, then the panel, and hands focus
+            // back to what opened it. Up/Down move between models in the list.
+            const onRootKeyDown = (event) => {
+                if (event.nativeEvent?.isComposing) return;
+                if (event.key === "Escape" && open) {
+                    event.preventDefault();
+                    if (modelsOpen) {
+                        setModelsOpen(false);
+                        modelRowRef.current?.focus?.();
+                    } else {
+                        closePanel(true);
+                    }
+                    return;
+                }
+                if ((event.key === "ArrowDown" || event.key === "ArrowUp") && modelsOpen
+                    && modelMenuRef.current?.contains?.(event.target)) {
+                    event.preventDefault();
+                    const items = Array.from(modelMenuRef.current.querySelectorAll('[role="menuitemradio"]'));
+                    if (items.length === 0) return;
+                    const at = items.indexOf(event.target);
+                    const step = event.key === "ArrowDown" ? 1 : -1;
+                    const next = at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
+                    items[next].focus();
+                }
+            };
+
+            // Focus moving to another part of the page closes the panel; a click
+            // on a non-focusable spot inside it (relatedTarget null) does not.
+            const onRootBlur = (event) => {
+                const next = event.relatedTarget;
+                if (!open || next === null || next === undefined) return;
+                if (rootRef.current?.contains?.(next)) return;
+                closePanel(false);
+            };
+
+            const showNotice = (anchor, text) => {
+                if (!anchor || typeof anchor.getBoundingClientRect !== "function") return;
+                const box = anchor.getBoundingClientRect();
+                setHoveredNotice({
+                    text,
+                    left: Math.round(box.right - 8),
+                    top: Math.round(box.bottom + 6)
+                });
+            };
+
             // Secondary menu: model picker, shown when the model row is clicked.
             const modelList = (state.status === "loading" || initialLoading) && state.groups.length === 0
-                ? react.createElement("div", { className: "dsh-es-menuStatus" }, "加载中…")
+                ? react.createElement("div", { className: "dsh-es-menuStatus", role: "status" }, "加载中…")
                 : state.groups.length === 0
                     ? state.error
-                        ? react.createElement("div", { className: "dsh-es-menuError" }, state.error)
-                        : react.createElement("div", { className: "dsh-es-menuEmpty" }, "没有可用的模型。")
+                        ? react.createElement("div", { className: "dsh-es-menuError", role: "alert" }, state.error)
+                        : react.createElement("div", { className: "dsh-es-menuEmpty", role: "status" }, "没有可用的模型。")
                     : state.groups.map((group) => react.createElement(
-                        react.Fragment,
-                        { key: group.id },
-                        react.createElement("div", { className: "dsh-es-menuGroup" }, group.name),
+                        "div",
+                        { key: group.id, role: "group", "aria-label": group.name },
+                        react.createElement("div", { className: "dsh-es-menuGroup", "aria-hidden": true }, group.name),
                         group.models.map((model) => {
+                            const key = modelKey(group.id, model.id);
                             const active = state.current?.provider === group.id && state.current.model === model.id;
-                            const refusal = blockedModels[modelKey(group.id, model.id)];
+                            const refusal = blockedModels[key];
                             const failedReason = refusal?.reason;
-                            const imageBlocked = draftHasImages && knownTextOnlyModel(group.id, model);
-                            const warned = failedReason !== undefined || imageBlocked;
+                            const imageBlocked = draftHasImages
+                                && (knownTextOnlyModel(group.id, model) || textOnlyModels[key] === true);
                             const blocked = refusal?.permanent === true;
                             const noticeReason = failedReason ?? (imageBlocked ? IMAGE_BLOCK_REASON : undefined);
+                            const warned = noticeReason !== undefined;
+                            const reasonId = `${id}-reason-${key}`;
                             return react.createElement(
                                 "button",
                                 {
                                     key: model.id,
                                     type: "button",
+                                    role: "menuitemradio",
+                                    "aria-checked": active,
                                     className: [
                                         "dsh-es-menuItem",
                                         active ? "dsh-es-menuItemActive" : "",
                                         blocked ? "dsh-es-menuItemBlocked" : ""
                                     ].filter(Boolean).join(" "),
                                     "aria-disabled": blocked,
-                                    onClick: () => chooseModel(group, model)
+                                    "aria-describedby": warned ? reasonId : undefined,
+                                    onClick: () => chooseModel(group, model),
+                                    onFocus: warned
+                                        ? (event) => showNotice(event.currentTarget.querySelector?.(".dsh-es-menuItemNotice"), noticeReason)
+                                        : undefined,
+                                    onBlur: warned ? () => setHoveredNotice(null) : undefined
                                 },
                                 react.createElement("span", { className: "dsh-es-triggerLabel" }, model.name),
                                 warned
@@ -775,18 +937,11 @@ window.__ModuleLoader__.load({
                                         "span",
                                         {
                                             className: "dsh-es-menuItemNotice",
-                                            tabIndex: 0,
-                                            onMouseEnter: (event) => {
-                                                const box = event.currentTarget.getBoundingClientRect();
-                                                setHoveredNotice({
-                                                    text: noticeReason,
-                                                    left: Math.round(box.right - 8),
-                                                    top: Math.round(box.bottom + 6)
-                                                });
-                                            },
+                                            onMouseEnter: (event) => showNotice(event.currentTarget, noticeReason),
                                             onMouseLeave: () => setHoveredNotice(null)
                                         },
-                                        warningIcon()
+                                        warningIcon(),
+                                        react.createElement("span", { id: reasonId, className: "dsh-es-srOnly" }, noticeReason)
                                     )
                                     : model.description !== void 0
                                         ? react.createElement("span", { className: "dsh-es-menuItemDesc" }, model.description)
@@ -797,15 +952,25 @@ window.__ModuleLoader__.load({
 
             // Always-visible slider block below the model row.
             // Dragging updates only the local draft (fluid); the selection is
-            // committed on release / keyboard confirm.
-            const displayedIndex = draft >= 0 ? draft : pendingIndex >= 0 ? pendingIndex : currentIndex;
+            // committed on release / keyboard confirm. An effort the levels do not
+            // list keeps its own name in the labels; the thumb then rests midway.
+            const displayedIndex = draft >= 0
+                ? draft
+                : pendingIndex >= 0
+                    ? pendingIndex
+                    : currentIndex >= 0
+                        ? currentIndex
+                        : Math.floor((levels.length - 1) / 2);
+            const displayedName = draft >= 0 || pendingIndex >= 0 || currentIndex >= 0
+                ? levels[displayedIndex]?.name
+                : effortLabel;
             const displayedLevel = levels[displayedIndex];
             const maxIndex = levels.length - 1;
-            const fillPct = levels.length <= 1 ? 100 : Math.round((displayedIndex / maxIndex) * 100);
-            const atMax = displayedIndex >= levels.length - 1;
+            const fillPct = maxIndex <= 0 ? 100 : Number(((displayedIndex / maxIndex) * 100).toFixed(4));
+            const atMax = displayedIndex >= maxIndex;
             const thumbRadius = 15;
-            const travel = `calc(${fillPct}% + ${Math.round(thumbRadius - (thumbRadius * 2 * fillPct) / 100)}px)`;
-            const knobLeft = atMax || levels.length <= 1
+            const travel = `calc(${fillPct}% + ${Number((thumbRadius - (thumbRadius * 2 * fillPct) / 100).toFixed(4))}px)`;
+            const knobLeft = atMax
                 ? `calc(100% - ${thumbRadius}px)`
                 : fillPct <= 0
                     ? `${thumbRadius}px`
@@ -824,8 +989,8 @@ window.__ModuleLoader__.load({
                     react.createElement(
                         "div",
                         { className: "dsh-es-sliderHead" },
-                        react.createElement("span", null, "推理强度"),
-                        react.createElement("strong", null, displayedLevel?.name ?? currentEffort)
+                        react.createElement("span", { id: `${id}-slider-label` }, "推理强度"),
+                        react.createElement("strong", null, displayedName)
                     ),
                     react.createElement(
                         "div",
@@ -852,15 +1017,15 @@ window.__ModuleLoader__.load({
                             "div",
                             { className: "dsh-es-sliderTicks", "aria-hidden": true },
                             levels.map((level, index) => react.createElement("span", {
-                                key: level.id,
-                                className: index <= displayedIndex ? "dsh-es-sliderTick dsh-es-sliderTickActive" : "dsh-es-sliderTick"
+                                key: level.id ?? `default-${index}`,
+                                className: "dsh-es-sliderTick"
                             }))
                         ),
                         react.createElement("input", {
                             className: "dsh-es-slider",
                             type: "range",
                             min: 0,
-                            max: Math.max(levels.length - 1, 0),
+                            max: Math.max(maxIndex, 0),
                             step: 1,
                             value: displayedIndex,
                             disabled: locked,
@@ -869,7 +1034,8 @@ window.__ModuleLoader__.load({
                             onMouseUp: commitEffort,
                             onTouchEnd: commitEffort,
                             onKeyUp: onSliderKeyUp,
-                            "aria-label": "推理强度"
+                            "aria-labelledby": `${id}-slider-label`,
+                            "aria-valuetext": displayedName
                         })
                     ),
                     displayedLevel?.description
@@ -885,8 +1051,12 @@ window.__ModuleLoader__.load({
             const modelMenu = open && modelsOpen ? react.createElement(
                 "div",
                 {
+                    ref: modelMenuRef,
+                    id: `${id}-models`,
                     className: "dsh-es-modelMenu",
                     role: "menu",
+                    "aria-label": "选择模型",
+                    "aria-busy": busy,
                     style: {
                         position: "absolute",
                         right: "0",
@@ -902,17 +1072,21 @@ window.__ModuleLoader__.load({
                 "div",
                 {
                     ref: panelRef,
+                    id: `${id}-panel`,
                     className: "dsh-es-menu",
-                    role: "menu",
+                    role: "dialog",
+                    "aria-label": "模型与推理强度",
                     style: { position: "absolute", bottom: "calc(100% + 8px)", right: "0" }
                 },
                 react.createElement(
                     "button",
                     {
+                        ref: modelRowRef,
                         type: "button",
                         className: "dsh-es-modelRow",
                         "aria-haspopup": "menu",
                         "aria-expanded": modelsOpen,
+                        "aria-controls": modelsOpen ? `${id}-models` : undefined,
                         onClick: () => setModelsOpen((value) => !value)
                     },
                     react.createElement("span", { className: "dsh-es-modelRowLabel" }, "模型"),
@@ -924,7 +1098,7 @@ window.__ModuleLoader__.load({
                     : react.createElement(
                         react.Fragment,
                         null,
-                        react.createElement("div", { className: "dsh-es-menuDivider" }),
+                        react.createElement("div", { className: "dsh-es-menuDivider", role: "separator" }),
                         slider
                     )
             ) : null;
@@ -935,16 +1109,21 @@ window.__ModuleLoader__.load({
                     className: "dsh-es-root",
                     "data-dsh-plugin": name,
                     ref: rootRef,
-                    style: { position: "relative", display: "inline-flex" }
+                    style: { position: "relative", display: "inline-flex" },
+                    onKeyDown: onRootKeyDown,
+                    onBlur: onRootBlur
                 },
                 react.createElement(
                     "button",
                     {
+                        ref: triggerRef,
                         type: "button",
                         className: "dsh-es-trigger",
                         "aria-label": fullLabel,
-                        "aria-haspopup": "menu",
+                        "aria-haspopup": "dialog",
                         "aria-expanded": open,
+                        "aria-controls": open ? `${id}-panel` : undefined,
+                        "aria-busy": busy,
                         title: fullLabel,
                         disabled: locked,
                         onClick: () => {
@@ -965,7 +1144,7 @@ window.__ModuleLoader__.load({
                         "div",
                         {
                             className: "dsh-es-menuItemTip",
-                            role: "tooltip",
+                            "aria-hidden": true,
                             style: {
                                 left: `${hoveredNotice.left}px`,
                                 top: `${hoveredNotice.top}px`,
@@ -983,44 +1162,51 @@ window.__ModuleLoader__.load({
         // the caller did not declare ("cannot get property ... without inject"),
         // which crashes the slot entry and hands the seat back to the host's own
         // selector. Older hosts (DSH 0.1.0's own model-selection plugin does not
-        // declare `remote.session`) may not provide it, and a declared but missing
-        // service would leave this plugin waiting forever, so declare only what the
-        // running host actually provides.
+        // declare `remote.session`) may not provide it, and cordis has no optional
+        // dependencies, so a declared but missing service would park this plugin.
+        // The check runs once the base services are up: a host whose model
+        // directory needs `remote.session` has registered it by then, so a late
+        // registration cannot slip past.
         const DIRECTORY_SERVICES = ["remote", "remote.session"];
 
-        function injectFor(ctx) {
-            const extra = typeof ctx.get === "function"
-                ? DIRECTORY_SERVICES.filter((name) => ctx.get(name) !== void 0)
+        function directoryServices(ctx) {
+            return typeof ctx.get === "function"
+                ? DIRECTORY_SERVICES.filter((service) => ctx.get(service) !== void 0)
                 : [];
-            return [...inject, ...extra];
+        }
+
+        function mountSeat(scope) {
+            const slots = scope.get("slots");
+            const models = scope.get("modelDirectories");
+            const sessions = scope.get("sessions");
+
+            return slots.inject(slotName, () => slots.register({
+                name: slotName,
+                priority: -100,
+                inject: (sessionId) => {
+                    const directory = models.directoryFor(sessionId);
+                    const available = sessions.subagentAddress(sessionId) === void 0;
+                    // A write counts as accepted unless it rejects, resolves false or resolves { ok: false }.
+                    const accepted = (outcome) => outcome !== false
+                        && !(outcome !== null && typeof outcome === "object" && outcome.ok === false);
+                    return {
+                        available,
+                        directory: directory.store,
+                        load: () => {
+                            if (available) return directory.load().catch(() => {});
+                            return Promise.resolve();
+                        },
+                        select: (selection) => available ? directory.select(selection).then(accepted, () => false) : Promise.resolve(false)
+                    };
+                }
+            }, EffortSliderSeat));
         }
 
         const apply = (ctx) => {
-            ctx.inject(injectFor(ctx), (scope) => {
-                const slots = scope.get("slots");
-                const models = scope.get("modelDirectories");
-                const sessions = scope.get("sessions");
-
-                return slots.inject(slotName, () => slots.register({
-                    name: slotName,
-                    priority: -100,
-                    inject: (sessionId) => {
-                        const directory = models.directoryFor(sessionId);
-                        const available = sessions.subagentAddress(sessionId) === void 0;
-                        // A write counts as accepted unless it rejects, resolves false or resolves { ok: false }.
-                        const accepted = (outcome) => outcome !== false
-                            && !(outcome !== null && typeof outcome === "object" && outcome.ok === false);
-                        return {
-                            available,
-                            directory: directory.store,
-                            load: () => {
-                                if (available) return directory.load().catch(() => {});
-                                return Promise.resolve();
-                            },
-                            select: (selection) => available ? directory.select(selection).then(accepted, () => false) : Promise.resolve(false)
-                        };
-                    }
-                }, EffortSliderSeat));
+            ctx.inject(inject, (scope) => {
+                const extra = directoryServices(scope);
+                if (extra.length === 0) return mountSeat(scope);
+                scope.inject(extra, mountSeat);
             });
         };
 

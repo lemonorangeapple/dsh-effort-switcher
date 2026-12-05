@@ -1,6 +1,6 @@
 {
   "name": "dsh-effort-switcher",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DSH插件：将推理强度选择重构为滑动条组件",
   "type": "module",
   "main": "host.js",
@@ -8,6 +8,16 @@
     ".": "./host.js",
     "./client": "./index.js",
     "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
   },
   "dsh": {
     "bundle": {
@@ -23,7 +33,11 @@
   },
   "scripts": {
     "check": "node --check index.js && node --check host.js",
-    "test": "node verify-client.cjs"
+    "test": "node verify-client.cjs && node test/react-smoke.cjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lemonorangeapple/dsh-effort-switcher.git"
   },
   "keywords": [
     "dsh",
@@ -33,5 +47,10 @@
     "slider"
   ],
   "author": "June M",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "jsdom": "^31.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
 }
