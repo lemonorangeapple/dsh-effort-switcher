@@ -1,7 +1,8 @@
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync("index.js", "utf8");
+const source = fs.readFileSync(path.join(__dirname, "index.js"), "utf8");
 let captured = null;
 
 // --- Minimal React shim sufficient to render EffortSliderSeat ---
@@ -70,6 +71,10 @@ const react = {
         hookCount++;
         return fn();
     },
+    useCallback(fn) {
+        hookCount++;
+        return fn;
+    },
     useState(initial) {
         hookCount++;
         return makeState(initial);
@@ -117,18 +122,24 @@ const snapshot = {
     }, {
         id: "deepseek-official",
         name: "DeepSeek",
+        // Official ids over the releases: 0.1.x text-only v4-flash and v4-pro,
+        // 0.1.2's vision-exp, and 0.2.x's image-capable deepseek-flash.
         models: [{
-            id: "DeepSeek-V4-Flash",
+            id: "deepseek-v4-flash",
             name: "DeepSeek-V4-Flash",
             description: "官方 DeepSeek 路由"
         }, {
-            id: "DeepSeek-V4-Pro",
+            id: "deepseek-v4-pro",
             name: "DeepSeek-V4-Pro",
             description: "官方 DeepSeek 路由"
         }, {
             id: "deepseek-v4-flash-vision-exp",
             name: "DeepSeek-V4-Flash-Vision-Exp",
             description: "官方 DeepSeek 视觉路由"
+        }, {
+            id: "deepseek-flash",
+            name: "DeepSeek-V4.1-Flash",
+            description: "官方 DeepSeek 路由"
         }]
     }, {
         id: "xiaomi",
@@ -163,7 +174,8 @@ const directory = {
     },
     select(selection) {
         directoryCalls.select.push(selection);
-        snapshot.current = { ...snapshot.current, ...selection };
+        // The host replaces the whole selection: an omitted effort means the default.
+        snapshot.current = { ...selection };
         return {
             then(resolve) {
                 resolve(true);
@@ -184,19 +196,30 @@ const slots = {
     }
 };
 
+// Like cordis, get() reads any service without an inject check and yields
+// undefined for one the host does not provide. `provided` lists the optional
+// directory services this fake host has.
+function makeScope(provided = []) {
+    const scope = {
+        get(service) {
+            if (service === "slots") return slots;
+            if (service === "modelDirectories") return { directoryFor: () => directory };
+            if (service === "sessions") return { subagentAddress: () => undefined };
+            if (provided.includes(service)) return {};
+            return undefined;
+        },
+        inject(_services, callback) {
+            return callback(scope);
+        },
+        effect(fn) {
+            return fn();
+        }
+    };
+    return scope;
+}
 const ctx = {
     inject(_services, callback) {
-        callback({
-            get(service) {
-                if (service === "slots") return slots;
-                if (service === "modelDirectories") return { directoryFor: () => directory };
-                if (service === "sessions") return { subagentAddress: () => undefined };
-                throw new Error(`unknown service ${service}`);
-            },
-            effect(fn) {
-                return fn();
-            }
-        });
+        return callback(makeScope());
     }
 };
 
@@ -210,7 +233,23 @@ const consoleSpy = {
 };
 
 const styleTags = [];
+// Fake timers: the plugin's settle timeout fires only when a check runs them.
+const timers = new Map();
+let timerSeq = 0;
+function runTimers() {
+    const due = [...timers.values()];
+    timers.clear();
+    for (const fn of due) fn();
+}
 const context = vm.createContext({
+    setTimeout: (fn) => {
+        const handle = ++timerSeq;
+        timers.set(handle, fn);
+        return handle;
+    },
+    clearTimeout: (handle) => {
+        timers.delete(handle);
+    },
     window: {
         __ModuleLoader__: {
             load({ id, factory }) {
@@ -257,9 +296,11 @@ if (!styleTag.textContent.includes(".dsh-es-sliderBloom")) {
 if (!styleTag.textContent.includes("transition: opacity .315s ease")) {
     throw new Error("bloom color fade must be slower than the thumb travel");
 }
-if ((styleTag.textContent.match(/background: rgb\(255 255 255 \/ 38%\)/g) || []).length < 2) {
-    throw new Error("inactive and active slider dots must share the same subdued style");
+// Every notch dot shares one subdued style; there is no separate "active" look.
+if (!/\.dsh-es-sliderTick\s*\{[^}]*background: rgb\(255 255 255 \/ 38%\)/.test(styleTag.textContent)) {
+    throw new Error("slider dots must use the subdued style");
 }
+if (styleTag.textContent.includes("sliderTickActive")) throw new Error("dots must not carry a separate active style");
 if (!styleTag.textContent.includes("background: #4c8dff")) throw new Error("fill must use the reference blue");
 if (!styleTag.textContent.includes("linear-gradient(90deg, #4c8dff 0%, #7b6cff 52%, #b56bff 100%)")) {
     throw new Error("last notch must use the blue-to-purple reference gradient");
@@ -531,6 +572,16 @@ if (!imagedVision) throw new Error("DeepSeek Flash Vision Exp model missing afte
 if (find(imagedVision, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
     throw new Error("DeepSeek Flash Vision Exp must not show an image incompatibility notice");
 }
+// DSH 0.2's V4.1-Flash takes images; flagging it would be wrong.
+const imagedFlash41 = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4.1-Flash"));
+if (!imagedFlash41) throw new Error("DeepSeek-V4.1-Flash missing after draft image render");
+if (find(imagedFlash41, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
+    throw new Error("DeepSeek-V4.1-Flash (deepseek-flash) accepts images and must not be flagged");
+}
+const imagedPro = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4-Pro"));
+if (!imagedPro || !find(imagedPro, (n) => n.props?.className === "dsh-es-menuItemNotice")) {
+    throw new Error("DeepSeek-V4-Pro is text only and must be flagged when the draft has images");
+}
 const imagedDeepseek = find(imagedMenu, (n) => n.props?.type === "button" && text(n).includes("DeepSeek-V4-Flash"));
 if (!imagedDeepseek) throw new Error("DeepSeek official model missing after draft image render");
 const deepseekNotice = find(imagedDeepseek, (n) => n.props?.className === "dsh-es-menuItemNotice");
@@ -542,8 +593,8 @@ deepseekNotice.props.onMouseEnter({
 });
 tree = renderWithDraftImages();
 const hoverTip = find(tree, (n) => n.props?.className === "dsh-es-menuItemTip");
-if (!hoverTip || !text(hoverTip).includes("当前草稿包含图片")) {
-    throw new Error("hover tip must explain the image incompatibility only when draft has images");
+if (!hoverTip || !text(hoverTip).startsWith("此模型不支持图片输入") || !text(hoverTip).includes("会话里已有的图片也不会传给它")) {
+    throw new Error(`hover tip must explain what a text-only model does with images, got ${hoverTip && text(hoverTip)}`);
 }
 
 // 10. Slider: the native input sits above the reference-style rail, fill,
@@ -700,12 +751,15 @@ const secondaryStillOpen = find(tree, (n) => n.props?.className === "dsh-es-mode
 if (!menuStillOpen || !secondaryStillOpen) {
     throw new Error("failed model switch must keep the picker menus open");
 }
+// No refusal is final: DSH lets a session switch to a text-only model whatever
+// its history holds, so the refused model keeps a notice but stays clickable.
 const blockedItem = find(secondaryStillOpen, (n) => n.props?.type === "button" && text(n).includes("MiMo-V2.5-Pro"));
-if (!blockedItem || blockedItem.props["aria-disabled"] !== true) {
-    throw new Error("image-incompatible model must be marked unavailable after the host rejects it");
+if (!blockedItem || blockedItem.props["aria-disabled"] !== undefined) {
+    throw new Error("a refused model must stay clickable");
 }
 const blockedNotice = find(blockedItem, (n) => n.props?.className === "dsh-es-menuItemNotice");
-if (!blockedNotice) throw new Error("blocked model must keep the notice icon");
+if (!blockedNotice) throw new Error("refused model must keep the notice icon");
+if (!text(blockedItem).includes("此模型不支持图片输入")) throw new Error("an image refusal must be explained as a text-only model");
 const mimoSelection = directoryCalls.select[directoryCalls.select.length - 1];
 if (mimoSelection.provider !== failingSelection.provider || mimoSelection.model !== failingSelection.model || mimoSelection.reasoningEffort !== void 0) {
     throw new Error(`MiMo selection must omit reasoningEffort, got ${JSON.stringify(mimoSelection)}`);
@@ -895,29 +949,418 @@ async function main() {
 
     // F. Declared services: DSH 0.1.2's directoryFor() reads ctx.remote.session on the
     //    caller's context, so the plugin must declare what the host provides. A declared
-    //    service the host lacks (DSH 0.1.0 has no remote.session) would park the plugin.
+    //    service the host lacks (DSH 0.1.0 has no remote.session) would park the plugin,
+    //    and cordis has no optional dependencies. The base services are declared first;
+    //    the directory services are checked once those are up and declared in a nested
+    //    scope, so one registered after the plugin loaded is not missed.
     {
         const base = ["slots", "modelDirectories", "sessions"];
-        const declared = (provided, withGet = true) => {
+        const declared = (provided) => {
             const seen = [];
             const saved = registered;
+            registered = null;
             captured.apply({
                 inject(services, callback) {
                     seen.push([...services]);
-                    return ctx.inject(services, callback);
-                },
-                ...withGet ? { get: (name) => provided.includes(name) ? {} : undefined } : {}
+                    return callback({
+                        ...makeScope(provided),
+                        inject(innerServices, innerCallback) {
+                            seen.push([...innerServices]);
+                            return innerCallback(makeScope(provided));
+                        }
+                    });
+                }
             });
+            const mounted = registered !== null;
             registered = saved;
-            return seen[0];
+            return { seen, mounted };
         };
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         assert(same(captured.inject, base), `module-level inject must stay the base list, got ${JSON.stringify(captured.inject)}`);
-        assert(same(declared(["remote", "remote.session"]), [...base, "remote", "remote.session"]),
-            "must declare remote and remote.session when the host provides them");
-        assert(same(declared(["remote"]), [...base, "remote"]), "must declare only the services the host provides");
-        assert(same(declared([]), base), "must not declare services the host lacks");
-        assert(same(declared(["remote", "remote.session"], false), base), "a context without get() must fall back to the base list");
+        let result = declared(["remote", "remote.session"]);
+        assert(same(result.seen, [base, ["remote", "remote.session"]]) && result.mounted,
+            `must declare remote and remote.session in a nested scope when the host provides them, got ${JSON.stringify(result.seen)}`);
+        result = declared(["remote"]);
+        assert(same(result.seen, [base, ["remote"]]) && result.mounted, "must declare only the services the host provides");
+        result = declared([]);
+        assert(same(result.seen, [base]) && result.mounted, "must not declare services the host lacks");
+        // The probe runs on the scope handed over once the base services are ready,
+        // not on the root context at plugin load.
+        let probedAtLoad = false;
+        const saved = registered;
+        captured.apply({
+            get: () => {
+                probedAtLoad = true;
+                return undefined;
+            },
+            inject(_services, callback) {
+                return callback(makeScope(["remote", "remote.session"]));
+            }
+        });
+        registered = saved;
+        assert(!probedAtLoad, "directory services must be probed after the base services are up, not at load");
+    }
+
+    // G. An accepted write keeps the thumb pinned until the store reports a new
+    //    effort: DSH updates `current` from the session projection, which can land
+    //    after select() resolves. If the effort never changes, the pin lets go
+    //    after a timeout; if the host normalises it, the thumb follows at once.
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(true);
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        assert(sliderValue(tree) === 2, "an accepted write must keep the thumb pinned until the projection lands");
+        snapshot.current = { ...snapshot.current, reasoningEffort: "high" };
+        tree = settle();
+        assert(sliderValue(tree) === 2 && sliderError(tree) === null, "thumb must rest on the notch the projection confirms");
+    }
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(true);
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        assert(sliderValue(tree) === 2, "pin holds while the store has not changed");
+        runTimers();
+        tree = settle();
+        assert(sliderValue(tree) === 0, `accepted but unapplied write must fall back to the real effort, got ${sliderValue(tree)}`);
+        assert(sliderError(tree) === null, "an accepted write must not show an error");
+    }
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(true);
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        snapshot.current = { ...snapshot.current, reasoningEffort: "medium" };
+        tree = settle();
+        assert(sliderValue(tree) === 1, `a normalised effort must move the thumb at once, got ${sliderValue(tree)}`);
+        timers.clear();
+    }
+    {
+        // A thumb moved again while the first write was in flight keeps its new spot.
+        let tree = mountOpenSeat();
+        let resolveFirst;
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return new Promise((resolve) => { resolveFirst = resolve; });
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        tree = drag(tree, 1);
+        resolveFirst(false);
+        await tick();
+        tree = settle();
+        assert(sliderValue(tree) === 1, `a settling write must not yank a thumb the user moved, got ${sliderValue(tree)}`);
+    }
+
+    // H. A tap fires touchend and then the emulated mouseup on the same render;
+    //    the notch must be written once.
+    {
+        const tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return new Promise(() => {});
+        };
+        const range = findRange(tree);
+        range.props.onTouchEnd({ currentTarget: { value: "2" } });
+        range.props.onMouseUp({ currentTarget: { value: "2" } });
+        assert(directoryCalls.select.length === 1, `duplicate release events must write once, got ${directoryCalls.select.length}`);
+    }
+
+    // I. A model with a single effort level has nothing to choose: no slider.
+    {
+        const savedGroups = snapshot.groups;
+        snapshot.groups = [{
+            id: "demo",
+            name: "Demo",
+            models: [{ id: "reasoning-model", name: "Single", reasoning: { defaultEffort: "high", efforts: [{ id: "high", name: "高" }] } }]
+        }];
+        const tree = mountOpenSeat();
+        assert(find(tree, (n) => n.props?.className === "dsh-es-menu"), "menu must open for the single-level model");
+        assert(findRange(tree) === undefined, "single-level model must not render a slider");
+        snapshot.groups = savedGroups;
+    }
+
+    // J. A refusal that may pass later keeps the notice but lets the user retry;
+    //    a successful retry clears it. A session that already holds images is final.
+    {
+        let tree = mountOpenSeat();
+        const openModels = (t) => {
+            find(t, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+            return settle();
+        };
+        const otherItem = (t) => find(t, (n) => n.props?.type === "button" && text(n).startsWith("Other Model"));
+        tree = openModels(tree);
+        snapshot.error = "session is held by another writer";
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve({ ok: false });
+        };
+        otherItem(tree).props.onClick();
+        await tick();
+        tree = settle();
+        let item = otherItem(tree);
+        assert(item, "other model must stay listed after a refusal");
+        assert(item.props["aria-disabled"] === undefined, "a transient refusal must not disable the model");
+        assert(find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"), "a transient refusal must show the notice");
+        directory.select = realSelect;
+        snapshot.error = null;
+        item.props.onClick();
+        assert(directoryCalls.select.length === 2, "clicking a transiently refused model must retry");
+        await tick();
+        tree = settle();
+        snapshot.current = { provider: "demo", model: "reasoning-model", reasoningEffort: "low" };
+        tree = settle();
+        if (!find(tree, (n) => n.props?.className === "dsh-es-modelMenu")) tree = openModels(tree);
+        item = otherItem(tree);
+        assert(item && !find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"),
+            "a successful retry must clear the notice");
+
+        // An image refusal is not final either: the model stays clickable.
+        snapshot.error = `Model "other-model" does not accept image input, but this session already contains images; select an image-capable model.`;
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(false);
+        };
+        item.props.onClick();
+        await tick();
+        tree = settle();
+        item = otherItem(tree);
+        assert(item.props["aria-disabled"] === undefined, "an image refusal must not disable the model");
+        assert(find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"), "an image refusal must show the notice");
+        const calls = directoryCalls.select.length;
+        item.props.onClick();
+        assert(directoryCalls.select.length === calls + 1, "an image-refused model must accept another attempt");
+        await tick();
+        directory.select = realSelect;
+        snapshot.error = null;
+    }
+
+    // K. The seat subscribes to the draft image flag only, not the whole input
+    //    snapshot, so typing does not re-render it.
+    {
+        resetComponentState();
+        const selected = [];
+        renderSeat({
+            useInput: (selector) => {
+                const value = selector({ draft: "typing…", imageIds: [], draftRev: 7, phase: "plain", occurrences: [], queue: [] });
+                selected.push(value);
+                return value;
+            }
+        });
+        assert(selected.length === 1 && selected[0] === false,
+            `useInput selector must yield a boolean image flag, got ${JSON.stringify(selected)}`);
+    }
+
+    // K2. A host write that resolves plain false is a refusal, not a success.
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(false);
+        };
+        snapshot.error = "session is held by another writer";
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        assert(sliderError(tree) === "session is held by another writer", "a write resolving false must surface the refusal");
+        directory.select = realSelect;
+        snapshot.error = null;
+    }
+
+    // L. Reloading the module (HMR) refreshes an existing, stale style tag.
+    {
+        const stale = { dataset: { plugin: "dsh-effort-switcher", pluginCss: "dsh-effort-switcher/seat.css" }, textContent: ".old{}" };
+        let appended = 0;
+        vm.runInContext(source, vm.createContext({
+            window: { __ModuleLoader__: { load({ factory }) { factory(() => react); } } },
+            document: {
+                querySelector: () => stale,
+                createElement: () => ({ dataset: {}, textContent: "" }),
+                head: { appendChild() { appended++; } }
+            },
+            console: consoleSpy
+        }));
+        assert(appended === 0, "an existing style tag must not be duplicated");
+        assert(stale.textContent === styleTag.textContent, "an existing style tag must receive the current CSS");
+    }
+
+    // M. A model without a default effort offers the provider default first, like
+    //    the host's seat; choosing it submits no reasoningEffort. An effort the
+    //    levels do not list is shown by its own id, not as a guessed level.
+    {
+        const savedGroups = snapshot.groups;
+        snapshot.groups = [{
+            id: "demo",
+            name: "Demo",
+            models: [{
+                id: "reasoning-model",
+                name: "No Default",
+                reasoning: { efforts: [{ id: "low", name: "低" }, { id: "high", name: "高" }] }
+            }]
+        }];
+        let tree = mountOpenSeat();
+        assert(sliderValue(tree) === 1, `current low must sit on notch 1 after the default notch, got ${sliderValue(tree)}`);
+        assert(findRange(tree).props.max === 2, "default + two efforts must give three notches");
+        tree = drag(tree, 0);
+        tree = release(tree, 0);
+        const sent = directoryCalls.select[directoryCalls.select.length - 1];
+        assert(sent && !("reasoningEffort" in sent) && sent.model === "reasoning-model",
+            `the default notch must submit without reasoningEffort, got ${JSON.stringify(sent)}`);
+        assert(text(tree.children[0]).includes("默认"), "trigger must name the provider default");
+
+        snapshot.current = { provider: "demo", model: "reasoning-model", reasoningEffort: "turbo" };
+        tree = settle();
+        assert(text(tree.children[0]).includes("turbo"), "an unlisted effort must be shown by its id");
+        const head = find(tree, (n) => n.props?.className === "dsh-es-sliderHead");
+        assert(text(head).includes("turbo"), "the slider head must name the unlisted effort, not a guessed level");
+        snapshot.groups = savedGroups;
+    }
+
+    // N. The host's "session in use" refusal gets the host's own explanation.
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve({ ok: false });
+        };
+        snapshot.error = "session/writer-held: session is held by another writer";
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        assert(String(sliderError(tree)).startsWith("当前会话已被占用"), `writer-held must be explained, got ${sliderError(tree)}`);
+        directory.select = realSelect;
+        snapshot.error = null;
+    }
+
+    // O. Keyboard and focus: Escape closes the model list, then the panel; focus
+    //    leaving for another part of the page closes the panel, a click on a
+    //    non-focusable spot inside it does not.
+    {
+        let tree = mountOpenSeat();
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = settle();
+        const escape = () => {
+            let prevented = false;
+            tree.props.onKeyDown({ key: "Escape", nativeEvent: {}, preventDefault() { prevented = true; } });
+            tree = settle();
+            return prevented;
+        };
+        assert(escape(), "Escape must be consumed while the panel is open");
+        assert(!find(tree, (n) => n.props?.className === "dsh-es-modelMenu"), "first Escape must close the model list");
+        assert(find(tree, (n) => n.props?.className === "dsh-es-menu"), "first Escape must keep the panel open");
+        escape();
+        assert(!find(tree, (n) => n.props?.className === "dsh-es-menu"), "second Escape must close the panel");
+
+        tree = mountOpenSeat();
+        tree.props.onBlur({ relatedTarget: null });
+        tree = settle();
+        assert(find(tree, (n) => n.props?.className === "dsh-es-menu"), "blur to nowhere must keep the panel open");
+        tree.props.onBlur({ relatedTarget: { outside: true } });
+        tree = settle();
+        assert(!find(tree, (n) => n.props?.className === "dsh-es-menu"), "focus leaving the seat must close the panel");
+    }
+
+    // P. Accessibility: the model list is a menu of radio items, the panel is a
+    //    labelled dialog, and a model's notice is described rather than being a
+    //    focus stop nested inside the button.
+    {
+        let tree = mountOpenSeat();
+        const trigger = tree.children[0];
+        assert(trigger.props["aria-haspopup"] === "dialog" && trigger.props["aria-controls"], "trigger must point at its dialog");
+        const panel = find(tree, (n) => n.props?.className === "dsh-es-menu");
+        assert(panel.props.role === "dialog" && panel.props["aria-label"], "panel must be a labelled dialog");
+        assert(findRange(tree).props["aria-valuetext"] === "低", "slider must announce the level name");
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = settle();
+        const items = [];
+        (function walk(node) {
+            if (!node || typeof node !== "object") return;
+            if (Array.isArray(node)) return node.forEach(walk);
+            if (node.props?.role === "menuitemradio") items.push(node);
+            (node.children || []).forEach(walk);
+        })(tree);
+        assert(items.length >= 3, "model rows must be menuitemradio");
+        assert(items.filter((item) => item.props["aria-checked"] === true).length === 1, "exactly the current model must be checked");
+
+        tree = renderSeat({ useInput: (selector) => selector({ imageIds: ["img"] }) });
+        const flash = find(tree, (n) => n.props?.role === "menuitemradio" && text(n).startsWith("DeepSeek-V4-Flash") && !text(n).includes("Vision"));
+        const notice = find(flash, (n) => n.props?.className === "dsh-es-menuItemNotice");
+        assert(notice && notice.props.tabIndex === undefined, "the notice must not be a focus stop inside the button");
+        const reason = find(flash, (n) => n.props?.id === flash.props["aria-describedby"]);
+        assert(reason && text(reason).startsWith("此模型不支持图片输入"), "the button must be described by the notice text");
+        assert(typeof flash.props.onFocus === "function", "keyboard focus must be able to show the notice");
+    }
+
+    // Q. The host hands a fresh load() on every render; the catalog is loaded
+    //    once per directory, not once per render.
+    {
+        resetComponentState();
+        let loads = 0;
+        const freshLoad = () => {
+            loads++;
+            return Promise.resolve();
+        };
+        for (let pass = 0; pass < 4; pass++) {
+            renderSeat({ load: () => freshLoad() });
+            flushEffects();
+        }
+        assert(loads === 1, `load must run once per directory, ran ${loads} times`);
+    }
+
+    // R. A model the host refused for image input is remembered as text-only, so
+    //    later draft images flag it before another attempt.
+    {
+        let tree = mountOpenSeat();
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = settle();
+        // DSH 0.2's prompt-refusal wording.
+        snapshot.error = `session/attachment-invalid: Model "other-model" does not support image input.`;
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve({ ok: false });
+        };
+        find(tree, (n) => n.props?.role === "menuitemradio" && text(n).startsWith("Other Model")).props.onClick();
+        await tick();
+        directory.select = realSelect;
+        snapshot.error = null;
+        const withImages = { useInput: (selector) => selector({ imageIds: ["img"] }) };
+        renderSeat(withImages);
+        flushEffects();
+        renderSeat(withImages);
+        flushEffects();
+        tree = renderSeat(withImages);
+        const other = find(tree, (n) => n.props?.role === "menuitemradio" && text(n).startsWith("Other Model"));
+        assert(find(other, (n) => n.props?.className === "dsh-es-menuItemNotice"), "a learned text-only model must be flagged when the draft has images");
+        assert(other.props["aria-disabled"] === undefined, "a learned text-only model stays clickable");
+    }
+
+    // S. host.js and the client keep one config contract.
+    {
+        const host = await import(require("node:url").pathToFileURL(path.join(__dirname, "host.js")).href);
+        assert(host.name === captured.name, "host and client must share the plugin name");
+        for (const input of [undefined, null, {}, { a: 1 }, [], "x", 3]) {
+            const a = JSON.stringify(host.Config["~standard"].validate(input));
+            const b = JSON.stringify(captured.Config["~standard"].validate(input));
+            assert(a === b, `host and client Config disagree on ${JSON.stringify(input)}: ${a} vs ${b}`);
+        }
     }
 
     console.log("all checks passed");
@@ -927,6 +1370,9 @@ async function main() {
     console.log("- secondary model window floats above the panel; slider submits:", JSON.stringify(selected));
     console.log("- refused writes roll back, all range keys commit, busy releases are queued");
     console.log("- hook count is stable across availability; no console output");
+    console.log("- accepted writes unpin, duplicate releases write once, single-level models hide the slider");
+    console.log("- transient model refusals can be retried; typing does not re-render the seat; CSS refreshes on reload");
+    console.log("- provider default notch, unlisted efforts, keyboard/ARIA, single load, learned text-only models, shared config");
 }
 
 main().catch((error) => {

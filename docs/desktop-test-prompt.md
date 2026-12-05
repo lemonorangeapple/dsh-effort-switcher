@@ -18,7 +18,7 @@
 
 ### 1. 背景
 
-- 插件仓库：`https://github.com/lemonorangeapple/dsh-effort-switcher`，分支 `ccr-012fe003-4ij2vd`。
+- 插件仓库：`https://github.com/lemonorangeapple/dsh-effort-switcher`，分支 `master`。
 - 插件作用：把输入框里的模型座位（插槽 `conversation.input.model`，优先级 -100）整体替换为「模型名 + 推理强度」触发器，点开后是一个推理强度滑条（档位：Off / Low / High / Max）。滑条通过 DSH 的 `modelDirectories` 服务写入当前模型的 `reasoningEffort`。
 - 已修复的两个问题，**需要在桌面端确认是否真的消失**：
   1. **圆角方块**：DSH 0.1.2 起主题为所有元素设置 `corner-shape: superellipse(1.5)`，旋钮、轨道、刻度点被画成圆角方块。插件现对这些部件显式写了 `corner-shape: round`。
@@ -41,7 +41,7 @@
    ```
    git clone https://github.com/lemonorangeapple/dsh-effort-switcher <本地路径>
    cd <本地路径>
-   git checkout ccr-012fe003-4ij2vd
+   git checkout master
    git rev-parse HEAD
    ```
 3. 可选：`node --version` 在 18 以上时运行 `npm test`，应输出 `all checks passed`。失败就记录输出，但**不要因此停止**桌面端实测。
@@ -163,6 +163,12 @@
 | 按住旋钮拖动再松手 | 松手后档位提交，触发器文字更新 |
 | 点开菜单里的「模型」行 | 弹出模型列表；选另一个模型后滑条档位重置为该模型的默认档 |
 | 选一个没有 reasoning 档位的模型（若有） | 滑条消失，只剩触发器 |
+| 选一个没有默认档的推理模型（若有） | 滑条最左侧多出「默认」档；拖到该档后触发器显示「默认」 |
+| 拖到新档位松手 | 滑块停在新档位，**不会**先弹回旧档位再跳过去 |
+| 菜单打开时按 `Esc` | 先关闭「模型」子菜单（若打开）且焦点回到「模型」行；再按一次关闭面板，焦点回到触发器 |
+| 打开「模型」子菜单 | 焦点落在当前模型上；`↑` / `↓` 在模型间移动，`Enter` 选择 |
+| 面板打开时点击页面别处的输入框 | 面板关闭 |
+| 在草稿里放一张图片，再打开「模型」子菜单 | `DeepSeek-V4-Pro` 等纯文本模型旁出现警告图标，`DeepSeek-V4.1-Flash` **不应**出现；用 `Tab`/方向键把焦点移到带图标的模型上时也会出现原因提示；带图标的模型仍可点选 |
 
 另外：把档位设为 `Max`，**完全退出并重开**桌面端，回到同一会话，记录触发器显示的档位（是否保留）。这一项只需如实记录，不判定通过与否。
 
