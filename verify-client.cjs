@@ -1,7 +1,8 @@
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync("index.js", "utf8");
+const source = fs.readFileSync(path.join(__dirname, "index.js"), "utf8");
 let captured = null;
 
 // --- Minimal React shim sufficient to render EffortSliderSeat ---
@@ -69,6 +70,10 @@ const react = {
     useMemo(fn) {
         hookCount++;
         return fn();
+    },
+    useCallback(fn) {
+        hookCount++;
+        return fn;
     },
     useState(initial) {
         hookCount++;
@@ -920,6 +925,169 @@ async function main() {
         assert(same(declared(["remote", "remote.session"], false), base), "a context without get() must fall back to the base list");
     }
 
+    // G. A write the host accepts but does not apply (kept or normalised the
+    //    effort) must unpin the thumb instead of holding a value that never took.
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(true);
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        assert(sliderValue(tree) === 2, "thumb stays pinned while the accepted write is in flight");
+        await tick();
+        tree = settle();
+        assert(sliderValue(tree) === 0, `accepted but unapplied write must show the real effort, got ${sliderValue(tree)}`);
+        assert(sliderError(tree) === null, "an accepted write must not show an error");
+    }
+    {
+        // A thumb moved again while the first write was in flight keeps its new spot.
+        let tree = mountOpenSeat();
+        let resolveFirst;
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return new Promise((resolve) => { resolveFirst = resolve; });
+        };
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        tree = drag(tree, 1);
+        resolveFirst(true);
+        await tick();
+        tree = settle();
+        assert(sliderValue(tree) === 1, `a settling write must not yank a thumb the user moved, got ${sliderValue(tree)}`);
+    }
+
+    // H. A tap fires touchend and then the emulated mouseup on the same render;
+    //    the notch must be written once.
+    {
+        const tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return new Promise(() => {});
+        };
+        const range = findRange(tree);
+        range.props.onTouchEnd({ currentTarget: { value: "2" } });
+        range.props.onMouseUp({ currentTarget: { value: "2" } });
+        assert(directoryCalls.select.length === 1, `duplicate release events must write once, got ${directoryCalls.select.length}`);
+    }
+
+    // I. A model with a single effort level has nothing to choose: no slider.
+    {
+        const savedGroups = snapshot.groups;
+        snapshot.groups = [{
+            id: "demo",
+            name: "Demo",
+            models: [{ id: "reasoning-model", name: "Single", reasoning: { defaultEffort: "high", efforts: [{ id: "high", name: "高" }] } }]
+        }];
+        const tree = mountOpenSeat();
+        assert(find(tree, (n) => n.props?.className === "dsh-es-menu"), "menu must open for the single-level model");
+        assert(findRange(tree) === undefined, "single-level model must not render a slider");
+        snapshot.groups = savedGroups;
+    }
+
+    // J. A refusal that may pass later keeps the notice but lets the user retry;
+    //    a successful retry clears it. A session that already holds images is final.
+    {
+        let tree = mountOpenSeat();
+        const openModels = (t) => {
+            find(t, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+            return settle();
+        };
+        const otherItem = (t) => find(t, (n) => n.props?.type === "button" && text(n).startsWith("Other Model"));
+        tree = openModels(tree);
+        snapshot.error = "session is held by another writer";
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve({ ok: false });
+        };
+        otherItem(tree).props.onClick();
+        await tick();
+        tree = settle();
+        let item = otherItem(tree);
+        assert(item, "other model must stay listed after a refusal");
+        assert(item.props["aria-disabled"] === false, "a transient refusal must not disable the model");
+        assert(find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"), "a transient refusal must show the notice");
+        directory.select = realSelect;
+        snapshot.error = null;
+        item.props.onClick();
+        assert(directoryCalls.select.length === 2, "clicking a transiently refused model must retry");
+        await tick();
+        tree = settle();
+        snapshot.current = { provider: "demo", model: "reasoning-model", reasoningEffort: "low" };
+        tree = settle();
+        if (!find(tree, (n) => n.props?.className === "dsh-es-modelMenu")) tree = openModels(tree);
+        item = otherItem(tree);
+        assert(item && !find(item, (n) => n.props?.className === "dsh-es-menuItemNotice"),
+            "a successful retry must clear the notice");
+
+        snapshot.error = `Model "other-model" does not accept image input, but this session already contains images; select an image-capable model.`;
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(false);
+        };
+        item.props.onClick();
+        await tick();
+        tree = settle();
+        item = otherItem(tree);
+        assert(item.props["aria-disabled"] === true, "a session holding images must block a text-only model");
+        const calls = directoryCalls.select.length;
+        item.props.onClick();
+        assert(directoryCalls.select.length === calls, "a permanently refused model must not be retried");
+        directory.select = realSelect;
+        snapshot.error = null;
+    }
+
+    // K. The seat subscribes to the draft image flag only, not the whole input
+    //    snapshot, so typing does not re-render it.
+    {
+        resetComponentState();
+        const selected = [];
+        renderSeat({
+            useInput: (selector) => {
+                const value = selector({ draft: "typing…", imageIds: [], draftRev: 7, phase: "plain", occurrences: [], queue: [] });
+                selected.push(value);
+                return value;
+            }
+        });
+        assert(selected.length === 1 && selected[0] === false,
+            `useInput selector must yield a boolean image flag, got ${JSON.stringify(selected)}`);
+    }
+
+    // K2. A host write that resolves plain false is a refusal, not a success.
+    {
+        let tree = mountOpenSeat();
+        directory.select = (selection) => {
+            directoryCalls.select.push(selection);
+            return Promise.resolve(false);
+        };
+        snapshot.error = "session is held by another writer";
+        tree = drag(tree, 2);
+        tree = release(tree, 2);
+        await tick();
+        tree = settle();
+        assert(sliderError(tree) === "session is held by another writer", "a write resolving false must surface the refusal");
+        directory.select = realSelect;
+        snapshot.error = null;
+    }
+
+    // L. Reloading the module (HMR) refreshes an existing, stale style tag.
+    {
+        const stale = { dataset: { plugin: "dsh-effort-switcher", pluginCss: "dsh-effort-switcher/seat.css" }, textContent: ".old{}" };
+        let appended = 0;
+        vm.runInContext(source, vm.createContext({
+            window: { __ModuleLoader__: { load({ factory }) { factory(() => react); } } },
+            document: {
+                querySelector: () => stale,
+                createElement: () => ({ dataset: {}, textContent: "" }),
+                head: { appendChild() { appended++; } }
+            },
+            console: consoleSpy
+        }));
+        assert(appended === 0, "an existing style tag must not be duplicated");
+        assert(stale.textContent === styleTag.textContent, "an existing style tag must receive the current CSS");
+    }
+
     console.log("all checks passed");
     console.log("- config validation ok, priority =", registered.options.priority);
     console.log("- trigger label:", triggerLabel);
@@ -927,6 +1095,8 @@ async function main() {
     console.log("- secondary model window floats above the panel; slider submits:", JSON.stringify(selected));
     console.log("- refused writes roll back, all range keys commit, busy releases are queued");
     console.log("- hook count is stable across availability; no console output");
+    console.log("- accepted writes unpin, duplicate releases write once, single-level models hide the slider");
+    console.log("- transient model refusals can be retried; typing does not re-render the seat; CSS refreshes on reload");
 }
 
 main().catch((error) => {

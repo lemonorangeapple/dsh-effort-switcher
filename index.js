@@ -446,13 +446,19 @@ window.__ModuleLoader__.load({
 
         // Inject styles at module load, exactly like the original ModelSelect
         // bundle does — the client sandbox may not run effect callbacks.
+        // A reloaded module (HMR) refreshes the existing tag instead of keeping stale CSS.
         const STYLE_TAG_ID = "dsh-effort-switcher/seat.css";
-        if (typeof document !== "undefined" && document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`) === null) {
-            const tag = document.createElement("style");
-            tag.dataset.plugin = "dsh-effort-switcher";
-            tag.dataset.pluginCss = STYLE_TAG_ID;
-            tag.textContent = css;
-            document.head.appendChild(tag);
+        if (typeof document !== "undefined") {
+            const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`);
+            if (existing === null) {
+                const tag = document.createElement("style");
+                tag.dataset.plugin = "dsh-effort-switcher";
+                tag.dataset.pluginCss = STYLE_TAG_ID;
+                tag.textContent = css;
+                document.head.appendChild(tag);
+            } else if (existing.textContent !== css) {
+                existing.textContent = css;
+            }
         }
 
         function effortIndex(levels, current) {
@@ -473,6 +479,13 @@ window.__ModuleLoader__.load({
                 return "此模型不支持当前推理强度";
             }
             return message;
+        }
+
+        // Only a session that already holds images rules a text-only model out for
+        // good. Any other refusal (busy session, draft images, network) may pass
+        // on a later attempt, so that model keeps its notice but stays clickable.
+        function isPermanentRefusal(message) {
+            return typeof message === "string" && message.includes("already contains images");
         }
 
         function explainEffortError(message) {
@@ -518,13 +531,13 @@ window.__ModuleLoader__.load({
         }
 
         function EffortSliderSeat({ locked, available, directory, load, select, useSession, useInput }) {
-            const state = react.useSyncExternalStore(
-                (listener) => directory.subscribe(listener),
-                () => directory.getSnapshot()
-            );
+            const subscribe = react.useCallback((listener) => directory.subscribe(listener), [directory]);
+            const getSnapshot = react.useCallback(() => directory.getSnapshot(), [directory]);
+            const state = react.useSyncExternalStore(subscribe, getSnapshot);
 
             const [open, setOpen] = react.useState(false);
             const [modelsOpen, setModelsOpen] = react.useState(false);
+            // modelKey -> { reason, permanent }
             const [blockedModels, setBlockedModels] = react.useState({});
             const [hoveredNotice, setHoveredNotice] = react.useState(null);
             const [initialLoading, setInitialLoading] = react.useState(true);
@@ -535,12 +548,14 @@ window.__ModuleLoader__.load({
             const [sliderError, setSliderError] = react.useState(null);
             const [panelHeight, setPanelHeight] = react.useState(0);
             const rootRef = react.useRef(null);
-            const triggerRef = react.useRef(null);
             const panelRef = react.useRef(null);
+            // Notch of the write in flight, so a duplicate release event (touchend
+            // followed by the emulated mouseup) does not send it a second time.
+            const inflightRef = react.useRef(-1);
             // Model the store currently reports, readable from async callbacks.
             const liveModelRef = react.useRef(null);
-            const inputSnapshot = (useInput ?? defaultUseInput)((s) => s);
-            const draftHasImages = inputSnapshot !== null && inputSnapshot !== undefined && (inputSnapshot.imageIds?.length ?? 0) > 0;
+            // Select only the flag, so typing in the composer does not re-render the seat.
+            const draftHasImages = (useInput ?? defaultUseInput)((s) => (s?.imageIds?.length ?? 0) > 0);
 
             react.useEffect(() => {
                 if (available) {
@@ -552,6 +567,15 @@ window.__ModuleLoader__.load({
                 if (!open) setHoveredNotice(null);
             }, [open]);
 
+            // Adding or removing draft images changes what the host accepts; drop
+            // refusals that were not permanent so their notices do not go stale.
+            react.useEffect(() => {
+                setBlockedModels((current) => {
+                    const kept = Object.fromEntries(Object.entries(current).filter(([, entry]) => entry.permanent));
+                    return Object.keys(kept).length === Object.keys(current).length ? current : kept;
+                });
+            }, [draftHasImages]);
+
             react.useEffect(() => {
                 if (!open) return;
                 const closeOutside = (event) => {
@@ -561,11 +585,13 @@ window.__ModuleLoader__.load({
                 return () => document.removeEventListener("mousedown", closeOutside);
             }, [open]);
 
+            // The panel grows with the level description and the error notice, so
+            // measure it after every render; an unchanged value does not re-render.
             react.useEffect(() => {
                 if (open && panelRef.current) {
                     setPanelHeight(panelRef.current.offsetHeight || 0);
                 }
-            }, [open, state.status]);
+            });
 
             const currentChoice = react.useMemo(() => {
                 if (state.current === null) return undefined;
@@ -598,6 +624,7 @@ window.__ModuleLoader__.load({
             // A committed model switch replaces the effort server-side; reset the
             // local draft so the thumb follows the real selection.
             react.useEffect(() => {
+                inflightRef.current = -1;
                 setDraft(-1);
                 setPendingIndex(-1);
                 setQueued(null);
@@ -607,7 +634,12 @@ window.__ModuleLoader__.load({
             // Submit a slider position as the current model's reasoning effort. If the
             // host refuses the write, drop the pinned thumb so it shows the real
             // effort again instead of a value that never took effect.
+            // Once the write settles the thumb follows the store again, even when the
+            // host accepted the write but kept or normalised the effort; otherwise the
+            // pin would hold a value that never took effect. A thumb the user has
+            // already moved elsewhere is left alone.
             const submitEffort = (nextIndex) => {
+                if (inflightRef.current === nextIndex) return;
                 const nextEffort = levels[nextIndex]?.id;
                 if (nextEffort === undefined || state.current === null || nextEffort === currentEffort) {
                     setDraft(-1);
@@ -615,6 +647,7 @@ window.__ModuleLoader__.load({
                     return;
                 }
                 const submittedKey = currentModelKey;
+                inflightRef.current = nextIndex;
                 setSliderError(null);
                 setDraft(nextIndex);
                 setPendingIndex(nextIndex);
@@ -623,10 +656,11 @@ window.__ModuleLoader__.load({
                     model: state.current.model,
                     reasoningEffort: nextEffort
                 }).then((accepted) => {
-                    if (accepted || liveModelRef.current !== submittedKey) return;
-                    setDraft(-1);
-                    setPendingIndex(-1);
-                    setSliderError(explainEffortError(directory.getSnapshot().error));
+                    if (liveModelRef.current !== submittedKey) return;
+                    if (inflightRef.current === nextIndex) inflightRef.current = -1;
+                    setDraft((value) => value === nextIndex ? -1 : value);
+                    setPendingIndex((value) => value === nextIndex ? -1 : value);
+                    if (!accepted) setSliderError(explainEffortError(directory.getSnapshot().error));
                 });
             };
 
@@ -652,7 +686,7 @@ window.__ModuleLoader__.load({
 
             const chooseModel = (group, model) => {
                 const key = modelKey(group.id, model.id);
-                if (blockedModels[key] !== undefined) return;
+                if (blockedModels[key]?.permanent) return;
                 if (state.current?.provider === group.id && state.current.model === model.id) {
                     setModelsOpen(false);
                     return;
@@ -664,12 +698,18 @@ window.__ModuleLoader__.load({
                 };
                 select(selection).then((accepted) => {
                     if (!accepted) {
+                        const error = directory.getSnapshot().error;
                         setBlockedModels((current) => ({
                             ...current,
-                            [key]: explainSelectionError(directory.getSnapshot().error)
+                            [key]: { reason: explainSelectionError(error), permanent: isPermanentRefusal(error) }
                         }));
                         return;
                     }
+                    setBlockedModels((current) => {
+                        if (current[key] === undefined) return current;
+                        const { [key]: _cleared, ...rest } = current;
+                        return rest;
+                    });
                     setDraft(-1);
                     setPendingIndex(-1);
                     setModelsOpen(false);
@@ -680,10 +720,8 @@ window.__ModuleLoader__.load({
                 setDraft(Number(event.currentTarget.value));
             };
 
-            // CSS hover on .dsh-es-sliderRail now handles knob scaling.
-
             // Commit the live thumb value on release. Keep the local pin until
-            // the store catches up so the knob does not snap back. A release that
+            // the write settles so the knob does not snap back. A release that
             // lands while the store is busy is queued, not dropped.
             const commitEffort = (event) => {
                 const nextIndex = Number(event?.currentTarget?.value ?? draft);
@@ -712,10 +750,11 @@ window.__ModuleLoader__.load({
                         react.createElement("div", { className: "dsh-es-menuGroup" }, group.name),
                         group.models.map((model) => {
                             const active = state.current?.provider === group.id && state.current.model === model.id;
-                            const failedReason = blockedModels[modelKey(group.id, model.id)];
+                            const refusal = blockedModels[modelKey(group.id, model.id)];
+                            const failedReason = refusal?.reason;
                             const imageBlocked = draftHasImages && knownTextOnlyModel(group.id, model);
                             const warned = failedReason !== undefined || imageBlocked;
-                            const blocked = failedReason !== undefined;
+                            const blocked = refusal?.permanent === true;
                             const noticeReason = failedReason ?? (imageBlocked ? IMAGE_BLOCK_REASON : undefined);
                             return react.createElement(
                                 "button",
@@ -777,7 +816,8 @@ window.__ModuleLoader__.load({
                 ? "0px"
                 : travel;
 
-            const slider = currentChoice !== undefined && levels.length > 0
+            // A single level leaves nothing to choose, so the slider stays hidden.
+            const slider = currentChoice !== undefined && levels.length > 1
                 ? react.createElement(
                     "div",
                     { className: "dsh-es-sliderWrap" },
@@ -900,7 +940,6 @@ window.__ModuleLoader__.load({
                 react.createElement(
                     "button",
                     {
-                        ref: triggerRef,
                         type: "button",
                         className: "dsh-es-trigger",
                         "aria-label": fullLabel,
@@ -968,8 +1007,9 @@ window.__ModuleLoader__.load({
                     inject: (sessionId) => {
                         const directory = models.directoryFor(sessionId);
                         const available = sessions.subagentAddress(sessionId) === void 0;
-                        // A write counts as accepted unless it rejects or resolves { ok: false }.
-                        const accepted = (outcome) => !(outcome !== null && typeof outcome === "object" && outcome.ok === false);
+                        // A write counts as accepted unless it rejects, resolves false or resolves { ok: false }.
+                        const accepted = (outcome) => outcome !== false
+                            && !(outcome !== null && typeof outcome === "object" && outcome.ok === false);
                         return {
                             available,
                             directory: directory.store,
