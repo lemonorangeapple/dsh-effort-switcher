@@ -325,8 +325,12 @@ for (const part of ["sliderGroove", "sliderTrack", "sliderFill", "sliderKnobFace
 // radius follows the host's tokens, falling back to the earlier fixed values.
 const triggerRule = cssRules.find((rule) => rule.selector === ".dsh-es-trigger");
 if (!triggerRule) throw new Error("trigger rule missing");
-for (const expected of [/height:\s*28px/, /font-size:\s*13px/, /font-weight:\s*400/, /line-height:\s*20px/, /max-width:\s*min\(360px,\s*45cqw\)/]) {
+for (const expected of [/height:\s*28px/, /font-size:\s*13px/, /font-weight:\s*400/, /line-height:\s*20px/, /max-width:\s*360px/]) {
     if (!expected.test(triggerRule.body)) throw new Error(`trigger must match the host seat: ${expected}`);
+}
+if (!styleTag.textContent.includes(".dsh-es-triggerIcon")) throw new Error("compact mode trigger icon rule missing");
+for (const token of ["--dsh-composer-model-icon-display", "--dsh-composer-model-text-display", "--dsw-elevation-prominent"]) {
+    if (!styleTag.textContent.includes(token)) throw new Error(`stylesheet must reference ${token}`);
 }
 for (const rule of cssRules) {
     const radius = rule.body.match(/border-radius:\s*([^;]+);/)?.[1];
@@ -435,8 +439,10 @@ if (!labelSpan) throw new Error("trigger label span missing");
 if (text(labelSpan).trim() !== "Reasoning Model") throw new Error(`label span must hold only the model name, got ${JSON.stringify(text(labelSpan))}`);
 if (!effortSpan) throw new Error("trigger effort span missing");
 if (text(effortSpan).trim() !== "低") throw new Error(`effort span must hold the effort, got ${JSON.stringify(text(effortSpan))}`);
-// Chevron must be the DSH svg icon
-const chevron = trigger.children.find((c) => c?.type === "svg");
+// Chevron must be the DSH svg icon (separate from the compact models icon svg)
+const compactIcon = trigger.children.find((c) => c?.type === "svg" && c?.props?.className === "dsh-es-triggerIcon");
+if (!compactIcon) throw new Error("trigger compact models icon svg missing");
+const chevron = trigger.children.find((c) => c?.type === "svg" && String(c?.props?.className || "").includes("dsh-es-chevron"));
 if (!chevron) throw new Error("trigger chevron svg missing");
 
 // 5. Open the menu (click the trigger) and re-render
@@ -977,7 +983,10 @@ async function main() {
         };
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         assert(same(captured.inject, base), `module-level inject must stay the base list, got ${JSON.stringify(captured.inject)}`);
-        let result = declared(["remote", "remote.session"]);
+        let result = declared(["remote", "remote.session", "remote.models", "remote.subagents"]);
+        assert(same(result.seen, [base, ["remote", "remote.session", "remote.models", "remote.subagents"]]) && result.mounted,
+            `must declare all available directory services including remote.models/remote.subagents, got ${JSON.stringify(result.seen)}`);
+        result = declared(["remote", "remote.session"]);
         assert(same(result.seen, [base, ["remote", "remote.session"]]) && result.mounted,
             `must declare remote and remote.session in a nested scope when the host provides them, got ${JSON.stringify(result.seen)}`);
         result = declared(["remote"]);
@@ -1363,6 +1372,203 @@ async function main() {
         }
     }
 
+    // T. Continuable subagents are selectable when remote.subagents.selectModelByUser
+    //    exists; one-shot subagents and older hosts stay unavailable.
+    {
+        const injectFor = (address, hasSubagentRemote) => {
+            let localReg = null;
+            const localSlots = {
+                inject: (_name, factory) => factory(),
+                register: (options, component) => {
+                    localReg = { options, component };
+                    return () => undefined;
+                }
+            };
+            const scope = {
+                get(service) {
+                    if (service === "slots") return localSlots;
+                    if (service === "modelDirectories") return { directoryFor: () => directory };
+                    if (service === "sessions") return { subagentAddress: () => address };
+                    if (service === "remote.subagents" && hasSubagentRemote) return { selectModelByUser: () => Promise.resolve({ ok: true }) };
+                    if (service === "conversation") return { resolveDraftAttachments: (ids) => ids.map((id) => ({ id, kind: "image" })) };
+                    return undefined;
+                },
+                inject(_services, callback) {
+                    return callback(scope);
+                }
+            };
+            captured.apply({ inject: (_services, callback) => callback(scope) });
+            return localReg.options.inject("sub-1");
+        };
+        assert(injectFor({ mode: "continuable" }, true).available === true, "continuable subagent must be selectable when remote.subagents exists");
+        assert(injectFor({ mode: "continuable" }, false).available === false, "continuable subagent must stay unavailable on older hosts without remote.subagents");
+        assert(injectFor({ mode: "one-shot" }, true).available === false, "one-shot subagent must never be selectable");
+        const convFace = injectFor(undefined, true);
+        assert(Array.isArray(convFace.resolveDraftAttachments(["a1"])) && convFace.resolveDraftAttachments(["a1"])[0].kind === "image",
+            "mountSeat must expose conversation.resolveDraftAttachments");
+    }
+
+    // U. DSH 0.3.0 draft attachmentIds replace imageIds: images flag text-only
+    //    official and account models (never deepseek-flash); plain files do not.
+    {
+        const savedGroups = snapshot.groups;
+        snapshot.groups = [
+            ...savedGroups,
+            {
+                id: "deepseek-account",
+                name: "Account",
+                models: [
+                    { id: "deepseek-flash", name: "DeepSeek-V4.1-Flash" },
+                    { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro" }
+                ]
+            }
+        ];
+        let tree = mountOpenSeat();
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = settle();
+
+        const selectedFlags = [];
+        const resolve = (ids) => ids.map((id) => ({ id, kind: id.startsWith("img") ? "image" : "file" }));
+        const renderWithAttachments = (attachmentIds) => {
+            renderSeat({
+                resolveDraftAttachments: resolve,
+                useInput: (selector) => {
+                    const value = selector({ draft: "hello", attachmentIds, draftRev: 1, phase: "plain", occurrences: [], queue: [] });
+                    selectedFlags.push(value);
+                    return value;
+                }
+            });
+            flushEffects();
+            return renderSeat({
+                resolveDraftAttachments: resolve,
+                useInput: (selector) => selector({ draft: "hello", attachmentIds, draftRev: 1, phase: "plain", occurrences: [], queue: [] })
+            });
+        };
+
+        // File-only attachment must not warn.
+        tree = renderWithAttachments(["file-1"]);
+        assert(selectedFlags.every((flag) => flag === false), "useInput selector must return false for file-only attachments");
+        const accountGroupFile = find(tree, (n) => n.props?.role === "group" && n.props?.["aria-label"] === "DeepSeek 账号");
+        assert(accountGroupFile && !find(accountGroupFile, (n) => n.props?.className === "dsh-es-menuItemNotice"),
+            "file-only attachment must not flag text-only account models");
+
+        // Image attachment flags deepseek-account v4-pro, leaves deepseek-flash unflagged.
+        tree = renderWithAttachments(["file-1", "img-1"]);
+        assert(selectedFlags[selectedFlags.length - 1] === true, "useInput selector must return true when an image attachment is present");
+        const accountGroupImg = find(tree, (n) => n.props?.role === "group" && n.props?.["aria-label"] === "DeepSeek 账号");
+        const acctPro = find(accountGroupImg, (n) => n.props?.role === "menuitemradio" && text(n).includes("DeepSeek-V4-Pro"));
+        const acctFlash = find(accountGroupImg, (n) => n.props?.role === "menuitemradio" && text(n).includes("DeepSeek-V4.1-Flash"));
+        assert(find(acctPro, (n) => n.props?.className === "dsh-es-menuItemNotice"), "image attachment must flag deepseek-account deepseek-v4-pro");
+        assert(!find(acctFlash, (n) => n.props?.className === "dsh-es-menuItemNotice"), "image attachment must not flag deepseek-account deepseek-flash");
+        snapshot.groups = savedGroups;
+    }
+
+    // V. Provider ordering, DeepSeek account display name, off-effort hiding,
+    //    retainedEffort fallback, and provider-local failure warnings.
+    {
+        const savedGroups = snapshot.groups;
+        const savedCurrent = snapshot.current;
+        const savedRetained = snapshot.retainedEffort;
+        const savedFailures = snapshot.failures;
+        snapshot.groups = [
+            {
+                id: "xiaomi",
+                name: "Xiaomi",
+                models: [{
+                    id: "mimo-x",
+                    name: "MiMo-X",
+                    reasoning: { defaultEffort: "medium", efforts: [{ id: "off", name: "关闭" }, { id: "medium", name: "中" }, { id: "high", name: "高" }] }
+                }]
+            },
+            {
+                id: "deepseek-official",
+                name: "DeepSeek",
+                models: [{
+                    id: "deepseek-flash",
+                    name: "DeepSeek-V4.1-Flash",
+                    reasoning: { defaultEffort: "high", efforts: [{ id: "off", name: "关闭" }, { id: "low", name: "低" }, { id: "high", name: "高" }] }
+                }]
+            },
+            {
+                id: "deepseek-account",
+                name: "Raw Account Name",
+                models: [{
+                    id: "deepseek-flash",
+                    name: "DeepSeek-V4.1-Flash",
+                    reasoning: { defaultEffort: "off", efforts: [{ id: "off", name: "关闭" }, { id: "high", name: "高" }] }
+                }, {
+                    id: "no-reasoning",
+                    name: "No Reasoning"
+                }]
+            }
+        ];
+        snapshot.failures = [{ id: "openai", name: "OpenAI", message: "timeout" }];
+        // 1. Saved `off` on deepseek-official stays visible on trigger, but omitted from slider.
+        let tree = mountOpenSeat();
+        snapshot.current = { provider: "deepseek-official", model: "deepseek-flash", reasoningEffort: "off" };
+        tree = settle();
+        assert(text(tree.children[0]).includes("关闭"), "saved off effort must keep its localized name on the trigger");
+        assert(findRange(tree).props.max === 1, `deepseek-official must hide non-default off leaving 2 levels (max 1), got ${findRange(tree).props.max}`);
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = settle();
+        const modelList = find(tree, (n) => n.props?.className === "dsh-es-modelList");
+        const warning = find(modelList, (n) => n.props?.className === "dsh-es-menuWarning");
+        assert(warning && text(warning).includes("OpenAI") && text(warning).includes("timeout"),
+            "provider-local failure warning must render in the model picker");
+        const groupNodes = modelList.children.flat().filter((n) => n && n.props?.role === "group");
+        assert(groupNodes.map((g) => g.props["aria-label"]).join(",") === "DeepSeek 账号,DeepSeek,Xiaomi",
+            `unexpected provider order/labels: ${groupNodes.map((g) => g.props["aria-label"]).join(",")}`);
+
+        // 2. When `off` IS the model's default on deepseek-account, it stays selectable.
+        tree = mountOpenSeat();
+        snapshot.current = { provider: "deepseek-account", model: "deepseek-flash", reasoningEffort: "off" };
+        tree = settle();
+        assert(findRange(tree).props.max === 1, "default off must stay selectable on deepseek-account");
+        assert(sliderValue(tree) === 0, "default off must sit at notch 0");
+
+        // 3. Third-party provider keeps `off` selectable.
+        tree = mountOpenSeat();
+        snapshot.current = { provider: "xiaomi", model: "mimo-x", reasoningEffort: "medium" };
+        tree = settle();
+        assert(findRange(tree).props.max === 2, "third-party provider must keep off selectable");
+
+        // 4. retainedEffort is displayed when reasoning metadata is absent.
+        tree = mountOpenSeat();
+        snapshot.current = { provider: "deepseek-account", model: "no-reasoning" };
+        snapshot.retainedEffort = "高";
+        tree = settle();
+        assert(text(tree.children[0]).includes("高"), "retainedEffort must display on trigger when reasoning metadata is absent");
+
+        snapshot.groups = savedGroups;
+        snapshot.current = savedCurrent;
+        snapshot.retainedEffort = savedRetained;
+        snapshot.failures = savedFailures;
+    }
+
+    // W. Tooltip renders inside the Portal returned by useDocumentPortal.
+    {
+        const PortalMarker = function PortalMarker({ children }) {
+            return react.createElement("div", { className: "fake-portal" }, children);
+        };
+        const useDocumentPortal = () => PortalMarker;
+        resetComponentState();
+        let tree = renderSeat({ useDocumentPortal });
+        tree.children[0].props.onClick();
+        tree = settle();
+        tree = renderSeat({ useDocumentPortal });
+        find(tree, (n) => n.props?.className === "dsh-es-modelRow").props.onClick();
+        tree = renderSeat({ useDocumentPortal });
+        const withImages = { useDocumentPortal, useInput: (selector) => selector({ imageIds: ["img"] }) };
+        tree = renderSeat(withImages);
+        const flash = find(tree, (n) => n.props?.role === "menuitemradio" && text(n).startsWith("DeepSeek-V4-Flash") && !text(n).includes("Vision"));
+        const notice = find(flash, (n) => n.props?.className === "dsh-es-menuItemNotice");
+        notice.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ right: 120, bottom: 200 }) } });
+        tree = renderSeat(withImages);
+        const portal = find(tree, (n) => n.type === PortalMarker);
+        const tip = find(portal, (n) => n.props?.className === "dsh-es-menuItemTip");
+        assert(portal && tip, "hover notice tooltip must render inside useDocumentPortal's Portal");
+    }
+
     console.log("all checks passed");
     console.log("- config validation ok, priority =", registered.options.priority);
     console.log("- trigger label:", triggerLabel);
@@ -1373,6 +1579,7 @@ async function main() {
     console.log("- accepted writes unpin, duplicate releases write once, single-level models hide the slider");
     console.log("- transient model refusals can be retried; typing does not re-render the seat; CSS refreshes on reload");
     console.log("- provider default notch, unlisted efforts, keyboard/ARIA, single load, learned text-only models, shared config");
+    console.log("- DSH 0.3.0: continuable subagents, attachmentIds, provider ordering, off hiding, retainedEffort, failures, tooltip portal");
 }
 
 main().catch((error) => {

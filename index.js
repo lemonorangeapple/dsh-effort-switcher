@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-es-trigger {
     min-width: 0;
-    max-width: min(360px, 45cqw);
+    max-width: 360px;
     height: 28px;
     color: var(--dsw-alias-label-secondary);
     cursor: pointer;
@@ -40,19 +40,25 @@ window.__ModuleLoader__.load({
     background: var(--dsw-alias-interactive-bg-hover);
 }
 .dsh-es-trigger:focus-visible {
-    box-shadow: 0 0 0 2px var(--dsw-alias-border-l3);
+    box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--dsw-alias-border-l3)));
 }
 .dsh-es-trigger:disabled {
     color: var(--dsw-alias-label-dimmed);
     cursor: default;
 }
+.dsh-es-triggerIcon {
+    display: var(--dsh-composer-model-icon-display, none);
+    flex: 0 0 auto;
+}
 .dsh-es-triggerLabel {
+    display: var(--dsh-composer-model-text-display, block);
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
     overflow: hidden;
 }
 .dsh-es-triggerEffort {
+    display: var(--dsh-composer-model-text-display, block);
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
@@ -74,7 +80,8 @@ window.__ModuleLoader__.load({
     background: var(--dsh-es-panel-bg);
     width: min(240px, calc(100vw - 32px));
     max-height: min(380px, calc(100vh - 96px));
-    box-shadow: var(--dsw-shadow-lv3);
+    --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+    box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3));
     color: var(--dsw-alias-label-primary);
     border-radius: var(--dsw-radius-lg, 10px);
     flex-direction: column;
@@ -137,7 +144,8 @@ window.__ModuleLoader__.load({
     background: var(--dsh-es-panel-bg);
     width: min(220px, calc(100vw - 32px));
     max-height: min(240px, calc(100vh - 96px));
-    box-shadow: var(--dsw-shadow-lv3);
+    --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+    box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3));
     color: var(--dsw-alias-label-primary);
     border-radius: var(--dsw-radius-lg, 10px);
     flex-direction: column;
@@ -201,7 +209,8 @@ window.__ModuleLoader__.load({
     border: 1px solid var(--dsw-alias-border-inverted);
     border-radius: var(--dsw-radius-sm, 6px);
     background: var(--dsh-es-panel-bg);
-    box-shadow: var(--dsw-shadow-lv3);
+    --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+    box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3));
     color: var(--dsw-alias-label-primary);
     font-size: 11px;
     line-height: 15px;
@@ -245,6 +254,15 @@ window.__ModuleLoader__.load({
     padding: 5px 6px;
     font-size: 11px;
     line-height: 18px;
+}
+.dsh-es-menuWarning {
+    background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-interactive-bg-hover));
+    color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-secondary));
+    border-radius: var(--dsw-radius-sm, 6px);
+    margin: 3px;
+    padding: 5px 6px;
+    font-size: 11px;
+    line-height: 16px;
 }
 .dsh-es-menuDivider {
     height: 1px;
@@ -444,18 +462,20 @@ window.__ModuleLoader__.load({
         // bundle does — the client sandbox may not run effect callbacks.
         // A reloaded module (HMR) refreshes the existing tag instead of keeping stale CSS.
         const STYLE_TAG_ID = "dsh-effort-switcher/seat.css";
-        if (typeof document !== "undefined") {
-            const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`);
+        function ensureStyles(doc) {
+            if (!doc || typeof doc.querySelector !== "function" || !doc.head) return;
+            const existing = doc.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_TAG_ID)}]`);
             if (existing === null) {
-                const tag = document.createElement("style");
+                const tag = doc.createElement("style");
                 tag.dataset.plugin = "dsh-effort-switcher";
                 tag.dataset.pluginCss = STYLE_TAG_ID;
                 tag.textContent = css;
-                document.head.appendChild(tag);
+                doc.head.appendChild(tag);
             } else if (existing.textContent !== css) {
                 existing.textContent = css;
             }
         }
+        if (typeof document !== "undefined") ensureStyles(document);
 
 
         // The provider-default level carries no effort id: choosing it submits the
@@ -470,14 +490,30 @@ window.__ModuleLoader__.load({
         // the pinned thumb lets go after this long.
         const SETTLE_TIMEOUT_MS = 4000;
 
+        const OFF_HIDDEN_PROVIDERS = new Set(["deepseek-account", "deepseek-official"]);
+        const DEEPSEEK_ACCOUNT_NAME = "DeepSeek 账号";
+
+        function providerDisplayName(group) {
+            return group.id === "deepseek-account" ? DEEPSEEK_ACCOUNT_NAME : group.name;
+        }
+
+        function orderModelProviders(groups) {
+            const rank = (id) => id === "deepseek-account" ? 0 : id === "deepseek-official" ? 1 : 2;
+            return [...groups].sort((left, right) => rank(left.id) - rank(right.id));
+        }
+
         /**
          * Selectable levels of a model. A model without a default effort also
          * offers the provider default first, the way the host's seat lists it.
+         * DeepSeek's own routes omit `off` unless it is the model's default.
          */
-        function levelsOf(model) {
+        function levelsOf(model, provider) {
             const reasoning = model?.reasoning;
             if (reasoning === undefined || reasoning === null) return [];
-            const efforts = reasoning.efforts ?? [];
+            const rawEfforts = reasoning.efforts ?? [];
+            const efforts = OFF_HIDDEN_PROVIDERS.has(provider)
+                ? rawEfforts.filter((effort) => effort.id !== "off" || effort.id === reasoning.defaultEffort)
+                : rawEfforts;
             return reasoning.defaultEffort === undefined
                 ? [{ id: undefined, name: DEFAULT_LEVEL_NAME }, ...efforts]
                 : efforts;
@@ -545,6 +581,18 @@ window.__ModuleLoader__.load({
             react.createElement("path", { d: ICON_WARNING_RING, fill: "currentColor" })
         );
 
+        // Same glyph as DSH's IconDataOutlineRegular ('data-outline'), shown when
+        // the composer row collapses model text on narrow layouts.
+        const ICON_MODELS_BASE = "M1.5 4V12C1.5 13.1 4 14 7 14H8.5M12.5 4V8M1.5 8C1.5 9.1 4 10 7 10H8.5";
+        const ICON_MODELS_GEAR = "M12.8936 10.0361L13.2061 10.5566C13.2296 10.5959 13.2651 10.6562 13.3027 10.707C13.3469 10.7666 13.4148 10.8431 13.5195 10.9023C13.6244 10.9617 13.725 10.9801 13.7988 10.9873C13.8619 10.9934 13.9318 10.9932 13.9775 10.9932H14.6162L14.8896 11.4502L14.5947 11.9443C14.5698 11.9859 14.5312 12.0483 14.5029 12.1084C14.4781 12.1611 14.4514 12.2312 14.4395 12.3164L14.4326 12.4072L14.4395 12.4971C14.4514 12.5825 14.4781 12.6532 14.5029 12.7061C14.5312 12.7661 14.5689 12.8287 14.5938 12.8701L14.8896 13.3633L14.6162 13.8213H13.9775C13.9318 13.8213 13.8619 13.821 13.7988 13.8271C13.7433 13.8326 13.6728 13.8442 13.5967 13.875L13.5195 13.9121C13.4148 13.9714 13.3469 14.0478 13.3027 14.1074C13.265 14.1583 13.2296 14.2186 13.2061 14.2578L12.8936 14.7783H12.3115L11.999 14.2578C11.9755 14.2186 11.9401 14.1583 11.9023 14.1074C11.8693 14.0628 11.823 14.0083 11.7578 13.959L11.6855 13.9121L11.6074 13.875C11.5316 13.8445 11.4615 13.8325 11.4062 13.8271C11.3432 13.821 11.2733 13.8213 11.2275 13.8213H10.5889L10.3135 13.3633L10.6104 12.8701C10.6352 12.8287 10.6739 12.7661 10.7021 12.7061C10.7352 12.6357 10.7724 12.534 10.7725 12.4072C10.7724 12.2804 10.7352 12.1788 10.7021 12.1084C10.6739 12.0483 10.6353 11.9859 10.6104 11.9443L10.3135 11.4502L10.5889 10.9932H11.2275C11.2733 10.9932 11.3432 10.9934 11.4062 10.9873C11.4801 10.9801 11.5808 10.9616 11.6855 10.9023C11.7903 10.843 11.8582 10.7666 11.9023 10.707C11.94 10.6562 11.9755 10.5959 11.999 10.5566L12.3115 10.0361H12.8936Z";
+        const modelsIcon = (className) => react.createElement(
+            "svg",
+            { className, width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", strokeWidth: 1, xmlns: "http://www.w3.org/2000/svg", "aria-hidden": true },
+            react.createElement("ellipse", { cx: 7, cy: 4, rx: 5.5, ry: 2, stroke: "currentColor", vectorEffect: "non-scaling-stroke" }),
+            react.createElement("path", { d: ICON_MODELS_BASE, stroke: "currentColor", vectorEffect: "non-scaling-stroke" }),
+            react.createElement("path", { d: ICON_MODELS_GEAR, stroke: "currentColor", strokeMiterlimit: 10, vectorEffect: "non-scaling-stroke" })
+        );
+
         // The seat's catalog carries no input modalities, so text-only models are
         // recognised from DSH's built-in official catalog and from what the host
         // has refused in this seat. Official models over the releases:
@@ -555,21 +603,29 @@ window.__ModuleLoader__.load({
         const OFFICIAL_TEXT_ONLY_MODELS = new Set(["deepseek-v4-flash", "deepseek-v4-pro"]);
 
         function knownTextOnlyModel(provider, model) {
-            return provider === "deepseek-official" && OFFICIAL_TEXT_ONLY_MODELS.has(String(model.id).toLowerCase());
+            return (provider === "deepseek-official" || provider === "deepseek-account")
+                && OFFICIAL_TEXT_ONLY_MODELS.has(String(model.id).toLowerCase());
         }
 
         function defaultUseInput(select) {
-            return select({ draft: "", imageIds: [], draftRev: 0, phase: "plain", occurrences: [], queue: [] });
+            return select({ draft: "", imageIds: [], attachmentIds: [], draftRev: 0, phase: "plain", occurrences: [], queue: [] });
         }
 
-        const hasDraftImages = (input) => (input?.imageIds?.length ?? 0) > 0;
+        function PassthroughPortal({ children }) {
+            return children ?? null;
+        }
+
+        function defaultUseDocumentPortal() {
+            return PassthroughPortal;
+        }
 
         let seatSeq = 0;
 
-        function EffortSliderSeat({ locked, available, directory, load, select, useInput }) {
+        function EffortSliderSeat({ locked, available, directory, load, select, useInput, resolveDraftAttachments, useDocumentPortal }) {
             const subscribe = react.useCallback((listener) => directory.subscribe(listener), [directory]);
             const getSnapshot = react.useCallback(() => directory.getSnapshot(), [directory]);
             const state = react.useSyncExternalStore(subscribe, getSnapshot);
+            const Portal = (useDocumentPortal ?? defaultUseDocumentPortal)();
 
             const [open, setOpen] = react.useState(false);
             const [modelsOpen, setModelsOpen] = react.useState(false);
@@ -604,7 +660,19 @@ window.__ModuleLoader__.load({
             const loadRef = react.useRef(load);
             loadRef.current = load;
             // Select only the flag, so typing in the composer does not re-render the seat.
-            const draftHasImages = (useInput ?? defaultUseInput)(hasDraftImages);
+            const selectDraftHasImages = react.useCallback((input) => {
+                if (Array.isArray(input?.imageIds)) return input.imageIds.length > 0;
+                const ids = input?.attachmentIds;
+                if (!Array.isArray(ids) || ids.length === 0) return false;
+                if (typeof resolveDraftAttachments !== "function") return false;
+                const resolved = resolveDraftAttachments(ids);
+                return Array.isArray(resolved) && resolved.some((item) => item?.kind === "image");
+            }, [resolveDraftAttachments]);
+            const draftHasImages = (useInput ?? defaultUseInput)(selectDraftHasImages);
+
+            react.useEffect(() => {
+                ensureStyles(rootRef.current?.ownerDocument);
+            }, []);
 
             react.useEffect(() => {
                 if (!available) return;
@@ -633,11 +701,18 @@ window.__ModuleLoader__.load({
 
             react.useEffect(() => {
                 if (!open) return;
+                const doc = rootRef.current?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+                if (!doc || typeof doc.addEventListener !== "function") return;
                 const closeOutside = (event) => {
                     if (!rootRef.current?.contains(event.target)) setOpen(false);
                 };
-                document.addEventListener("mousedown", closeOutside);
-                return () => document.removeEventListener("mousedown", closeOutside);
+                // WebKit touch taps on non-clickable areas dispatch pointerdown without mousedown.
+                doc.addEventListener("pointerdown", closeOutside);
+                doc.addEventListener("mousedown", closeOutside);
+                return () => {
+                    doc.removeEventListener("pointerdown", closeOutside);
+                    doc.removeEventListener("mousedown", closeOutside);
+                };
             }, [open]);
 
             // The panel grows with the level description and the error notice, so
@@ -659,29 +734,36 @@ window.__ModuleLoader__.load({
                 target?.focus?.();
             }, [modelsOpen]);
 
+            const orderedGroups = react.useMemo(() => orderModelProviders(state.groups), [state.groups]);
+
             const currentChoice = react.useMemo(() => {
                 if (state.current === null) return undefined;
-                for (const group of state.groups) {
+                for (const group of orderedGroups) {
                     const model = group.models.find((candidate) => candidate.id === state.current.model);
                     if (model !== undefined && group.id === state.current.provider) {
                         return { group, model };
                     }
                 }
                 return undefined;
-            }, [state.current?.provider, state.current?.model, state.groups]);
+            }, [state.current?.provider, state.current?.model, orderedGroups]);
 
             const busy = state.status === "selecting" || state.status === "loading" || (state.pending ?? null) !== null;
             const currentEffort = state.current?.reasoningEffort
                 ?? currentChoice?.model.reasoning?.defaultEffort
                 ?? undefined;
-            const levels = currentChoice === undefined ? [] : levelsOf(currentChoice.model);
+            const levels = currentChoice === undefined ? [] : levelsOf(currentChoice.model, currentChoice.group.id);
+            const rawEfforts = currentChoice?.model.reasoning?.efforts ?? [];
             // -1 when the store reports an effort that is not one of the levels.
             const currentIndex = effortIndex(levels, currentEffort);
-            const effortLabel = currentChoice === undefined || levels.length === 0
+            const effortLabel = currentChoice === undefined
                 ? undefined
-                : currentIndex >= 0
-                    ? levels[currentIndex].name
-                    : currentEffort;
+                : currentChoice.model.reasoning === undefined || currentChoice.model.reasoning === null
+                    ? state.retainedEffort
+                    : levels.length === 0
+                        ? undefined
+                        : currentIndex >= 0
+                            ? levels[currentIndex].name
+                            : rawEfforts.find((level) => level.id === currentEffort)?.name ?? currentEffort;
             const modelLabel = currentChoice === undefined
                 ? "选择模型"
                 : currentChoice.model.name;
@@ -886,16 +968,23 @@ window.__ModuleLoader__.load({
             };
 
             // Secondary menu: model picker, shown when the model row is clicked.
-            const modelList = (state.status === "loading" || initialLoading) && state.groups.length === 0
+            const failureWarnings = Array.isArray(state.failures) && state.failures.length > 0
+                ? state.failures.map((failure) => react.createElement(
+                    "div",
+                    { key: `failure-${failure.id}`, className: "dsh-es-menuWarning", role: "status" },
+                    `${providerDisplayName(failure)} 加载失败：${failure.message}`
+                ))
+                : null;
+            const modelList = (state.status === "loading" || initialLoading) && orderedGroups.length === 0
                 ? react.createElement("div", { className: "dsh-es-menuStatus", role: "status" }, "加载中…")
-                : state.groups.length === 0
+                : orderedGroups.length === 0
                     ? state.error
                         ? react.createElement("div", { className: "dsh-es-menuError", role: "alert" }, state.error)
                         : react.createElement("div", { className: "dsh-es-menuEmpty", role: "status" }, "没有可用的模型。")
-                    : state.groups.map((group) => react.createElement(
+                    : orderedGroups.map((group) => react.createElement(
                         "div",
-                        { key: group.id, role: "group", "aria-label": group.name },
-                        react.createElement("div", { className: "dsh-es-menuGroup", "aria-hidden": true }, group.name),
+                        { key: group.id, role: "group", "aria-label": providerDisplayName(group) },
+                        react.createElement("div", { className: "dsh-es-menuGroup", "aria-hidden": true }, providerDisplayName(group)),
                         group.models.map((model) => {
                             const key = modelKey(group.id, model.id);
                             const active = state.current?.provider === group.id && state.current.model === model.id;
@@ -1053,7 +1142,7 @@ window.__ModuleLoader__.load({
                         zIndex: 10000
                     }
                 },
-                react.createElement("div", { className: "dsh-es-modelList" }, modelList)
+                react.createElement("div", { className: "dsh-es-modelList" }, failureWarnings, modelList)
             ) : null;
 
             // Popover window floating above the trigger; never occupies the input layout.
@@ -1120,6 +1209,7 @@ window.__ModuleLoader__.load({
                             setModelsOpen(false);
                         }
                     },
+                    modelsIcon("dsh-es-triggerIcon"),
                     react.createElement("span", { className: "dsh-es-triggerLabel" }, modelLabel),
                     effortLabel !== undefined
                         ? react.createElement("span", { className: "dsh-es-triggerEffort" }, effortLabel)
@@ -1130,17 +1220,21 @@ window.__ModuleLoader__.load({
                 modelMenu,
                 hoveredNotice
                     ? react.createElement(
-                        "div",
-                        {
-                            className: "dsh-es-menuItemTip",
-                            "aria-hidden": true,
-                            style: {
-                                left: `${hoveredNotice.left}px`,
-                                top: `${hoveredNotice.top}px`,
-                                transform: "translateX(-100%)"
-                            }
-                        },
-                        hoveredNotice.text
+                        Portal,
+                        null,
+                        react.createElement(
+                            "div",
+                            {
+                                className: "dsh-es-menuItemTip",
+                                "aria-hidden": true,
+                                style: {
+                                    left: `${hoveredNotice.left}px`,
+                                    top: `${hoveredNotice.top}px`,
+                                    transform: "translateX(-100%)"
+                                }
+                            },
+                            hoveredNotice.text
+                        )
                     )
                     : null
             );
@@ -1156,7 +1250,7 @@ window.__ModuleLoader__.load({
         // The check runs once the base services are up: a host whose model
         // directory needs `remote.session` has registered it by then, so a late
         // registration cannot slip past.
-        const DIRECTORY_SERVICES = ["remote", "remote.session"];
+        const DIRECTORY_SERVICES = ["remote", "remote.session", "remote.models", "remote.subagents"];
 
         function directoryServices(ctx) {
             return typeof ctx.get === "function"
@@ -1164,17 +1258,22 @@ window.__ModuleLoader__.load({
                 : [];
         }
 
+        function modelSelectable(address, supportsSubagentModel) {
+            return address === void 0 || (address?.mode === "continuable" && supportsSubagentModel);
+        }
+
         function mountSeat(scope) {
             const slots = scope.get("slots");
             const models = scope.get("modelDirectories");
             const sessions = scope.get("sessions");
+            const supportsSubagentModel = typeof scope.get("remote.subagents")?.selectModelByUser === "function";
 
             return slots.inject(slotName, () => slots.register({
                 name: slotName,
                 priority: -100,
                 inject: (sessionId) => {
                     const directory = models.directoryFor(sessionId);
-                    const available = sessions.subagentAddress(sessionId) === void 0;
+                    const available = modelSelectable(sessions.subagentAddress(sessionId), supportsSubagentModel);
                     // A write counts as accepted unless it rejects, resolves false or resolves { ok: false }.
                     const accepted = (outcome) => outcome !== false
                         && !(outcome !== null && typeof outcome === "object" && outcome.ok === false);
@@ -1185,7 +1284,13 @@ window.__ModuleLoader__.load({
                             if (available) return directory.load().catch(() => {});
                             return Promise.resolve();
                         },
-                        select: (selection) => available ? directory.select(selection).then(accepted, () => false) : Promise.resolve(false)
+                        select: (selection) => available ? directory.select(selection).then(accepted, () => false) : Promise.resolve(false),
+                        resolveDraftAttachments: (ids) => {
+                            const conversation = scope.get("conversation");
+                            return typeof conversation?.resolveDraftAttachments === "function"
+                                ? conversation.resolveDraftAttachments(ids)
+                                : null;
+                        }
                     };
                 }
             }, EffortSliderSeat));

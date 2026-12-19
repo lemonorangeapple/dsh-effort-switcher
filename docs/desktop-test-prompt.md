@@ -8,7 +8,7 @@
 - 桌面端是 **Electron 外壳 + 完整 dsh Web 应用**。桌面 profile（`~/.dsh/profiles/desktop`）使用的 bundle 列表与 web profile 相同（`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`），渲染进程加载的就是同一套 Web 客户端。
 - 区别在渲染引擎：官方桌面端依赖 **Electron 44.7（Chromium 152）**，比普通浏览器新。DSH 0.1.2 起主题给所有元素加了全局 `corner-shape: superellipse(1.5)`，只有较新的 Chromium 才会生效，这正是「圆变圆角方块」只在桌面端出现的原因。
 - `dsh plugin --profile desktop …` 会被命令行拒绝（desktop 由 Electron 应用独占管理），安装必须走应用内的插件面板，或手工改 profile。
-- 作者的云端环境无法运行桌面端，因此此前只在真实 Web 端（Chromium 141）验证过：0.1.0-rc.6、0.1.2-rc.1、0.2.0-rc.2、0.2.1-alpha.2。**桌面端没有任何实测数据，这份提示词就是为了补上它。**
+- 作者的云端环境无法运行桌面端，因此此前只在真实 Web 端（Chromium）验证过：0.1.0-rc.6、0.1.2-rc.1、0.2.0-rc.2、0.2.1-alpha.2、0.3.0-rc.4（无密钥环境）。**桌面端没有任何实测数据，这份提示词就是为了补上它。**
 
 ---
 
@@ -22,8 +22,8 @@
 - 插件作用：把输入框里的模型座位（插槽 `conversation.input.model`，优先级 -100）整体替换为「模型名 + 推理强度」触发器，点开后是一个推理强度滑条（档位：Off / Low / High / Max）。滑条通过 DSH 的 `modelDirectories` 服务写入当前模型的 `reasoningEffort`。
 - 已修复的两个问题，**需要在桌面端确认是否真的消失**：
   1. **圆角方块**：DSH 0.1.2 起主题为所有元素设置 `corner-shape: superellipse(1.5)`，旋钮、轨道、刻度点被画成圆角方块。插件现对这些部件显式写了 `corner-shape: round`。
-  2. **滑块消失（像没装一样）**：DSH 0.1.2 起 `directoryFor()` 读取调用方的 `remote.session`，插件未声明时抛 `cannot get property "remote.session" without inject`，插槽条目崩溃，宿主退回自己的官方选择器。插件现按宿主实际提供的服务声明依赖。
-- 已在真实 Web 端通过（Chromium 141）：0.1.0-rc.6、0.1.2-rc.1、0.2.0-rc.2、0.2.1-alpha.2。桌面端尚无数据。
+  2. **滑块消失（像没装一样）**：DSH 0.1.2 起 `directoryFor()` 读取调用方的 `remote.session`，0.3.0 起还会读取 `remote.models` / `remote.subagents`，插件未声明时抛 `cannot get property ... without inject`，插槽条目崩溃，宿主退回自己的官方选择器。插件现按宿主实际提供的服务声明依赖。
+- 已在真实 Web 端通过（Chromium）：0.1.0-rc.6、0.1.2-rc.1、0.2.0-rc.2、0.2.1-alpha.2、0.3.0-rc.4（无密钥环境）。桌面端尚无数据。
 
 ### 2. 硬性约束
 
